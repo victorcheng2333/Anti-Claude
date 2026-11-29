@@ -118,15 +118,26 @@
     if (!seed) return null;
     const channels = bubbleHexToRgb(seed);
     const dark = mode === 'dark';
-    const foreground = bubbleToHex([dark ? 232 : 38, dark ? 232 : 38, dark ? 232 : 38]);
+    const foreground = dark ? '#ECECEA' : bubbleToHex([38, 38, 38]);
     const textRoles = dark ? ['#ECECEA', '#B8B7B2'] : ['#141413', '#52524E'];
+    const darkBase = [44, 44, 42]; // matches default dark bubble #2C2C2A on #212120 canvas
+    let darkTarget = channels;
+    if (dark) {
+      const seedLum = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722 || 1;
+      const gain = Math.max(0.55, Math.min(1.15, 108 / seedLum));
+      darkTarget = channels.map((v) => Math.min(255, v * gain));
+    }
     const mix = (strength) =>
-      bubbleToHex(channels.map((v) => (dark ? 27 + v * strength : 255 - (255 - v) * strength)));
+      bubbleToHex(
+        channels.map((v, i) =>
+          dark ? darkBase[i] + (darkTarget[i] - darkBase[i]) * strength : 255 - (255 - v) * strength
+        )
+      );
     const constraining = textRoles.filter((role) => bubbleContrastRatio(mix(0), role) >= 4.5);
     const readable = (bg) =>
       bubbleContrastRatio(bg, foreground) >= 7 &&
       constraining.every((role) => bubbleContrastRatio(bg, role) >= 4.5);
-    let strength = pref.startsWith('#') ? (dark ? 0.18 : 0.3) : dark ? 0.13 : 0.17;
+    let strength = pref.startsWith('#') ? (dark ? 0.14 : 0.3) : dark ? 0.14 : 0.17;
     if (!readable(mix(strength))) {
       let low = 0;
       let high = strength;
@@ -138,14 +149,19 @@
       strength = low;
     }
     const background = mix(strength);
-    const border = bubbleToHex(bubbleHexToRgb(background).map((v) => (dark ? v + 22 : v - 24)));
+    const bgChannels = bubbleHexToRgb(background);
+    const border = bubbleToHex(
+      bgChannels.map((v, i) =>
+        dark ? v + 11 + Math.max(0, (darkTarget[i] - darkBase[i]) * 0.025) : v - 24
+      )
+    );
     return { background, foreground, border };
   }
   function userBubbleChipColors(colors) {
     const from = bubbleHexToRgb(colors.background);
     const to = bubbleHexToRgb(colors.border);
     const at = (amount) => bubbleToHex(from.map((v, i) => v + (to[i] - v) * amount));
-    return { background: at(0.4), pressed: at(0.7), border: colors.border };
+    return { background: at(0.48), pressed: at(0.76), border: colors.border };
   }
   function bubblePickerHueToHex(hue) {
     const sat = 0.75;
