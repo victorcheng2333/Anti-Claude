@@ -193,20 +193,53 @@
   /* Trust localStorage overrides when daemon has never saved ui-prefs yet (migrates pre-existing in-session toggles)
      or when localStorage carries a newer/equal timestamp; discard stale overrides from reused ephemeral ports. */
   const trustLocalOverrides = cfgUiPrefsTs === 0 || localOverrideTs >= cfgUiPrefsTs;
-  let localModOverrides = trustLocalOverrides ? rawLocalModOverrides : {};
+  const preservedMissingScalarOverrides = {};
+  if (!trustLocalOverrides) {
+    /* Guard against version-skewed (older) daemons dropping newly added preference fields while advancing updatedAt:
+       only discard a local scalar preference when the daemon config actually carries a valid value for that field. */
+    if (!normalizeCjkScale(CFG_ROOT.cjkFontScale)) {
+      const localVal = normalizeCjkScale(rawLocalModOverrides.cjkFontScale);
+      if (localVal) preservedMissingScalarOverrides.cjkFontScale = localVal;
+    }
+    if (!normalizeUiFontSize(CFG_ROOT.uiFontSize)) {
+      const localVal = normalizeUiFontSize(rawLocalModOverrides.uiFontSize);
+      if (localVal) preservedMissingScalarOverrides.uiFontSize = localVal;
+    }
+    if (!normalizeChatFontSize(CFG_ROOT.chatFontSize)) {
+      const localVal = normalizeChatFontSize(rawLocalModOverrides.chatFontSize);
+      if (localVal) preservedMissingScalarOverrides.chatFontSize = localVal;
+    }
+    if (!normalizeUserBubbleColor(CFG_ROOT.userBubbleColor)) {
+      const localVal = normalizeUserBubbleColor(rawLocalModOverrides.userBubbleColor);
+      if (localVal) preservedMissingScalarOverrides.userBubbleColor = localVal;
+    }
+  }
+  const hasPreservedMissingScalars = Object.keys(preservedMissingScalarOverrides).length > 0;
+  if (hasPreservedMissingScalars && Number(rawLocalModOverrides._scalarSyncTriedTs || 0) > 0) {
+    preservedMissingScalarOverrides._scalarSyncTriedTs = Number(rawLocalModOverrides._scalarSyncTriedTs);
+  }
+  let localModOverrides = trustLocalOverrides ? rawLocalModOverrides : preservedMissingScalarOverrides;
   if (!trustLocalOverrides) {
     try {
       if (typeof localStorage === 'object' && localStorage) {
-        localStorage.removeItem(MODULE_STORAGE_KEY);
+        if (hasPreservedMissingScalars) {
+          localModOverrides._ts = localOverrideTs || Date.now();
+          localStorage.setItem(MODULE_STORAGE_KEY, JSON.stringify(localModOverrides));
+        } else {
+          localStorage.removeItem(MODULE_STORAGE_KEY);
+        }
         localStorage.removeItem('ag_claude_ux_recent_collapsed');
         localStorage.removeItem('ag_claude_ux_unified_recents_collapsed');
       }
     } catch {}
   }
+  const hasScalarBackfillNeeded =
+    hasPreservedMissingScalars && Number(rawLocalModOverrides._scalarSyncTriedTs || 0) !== cfgUiPrefsTs;
   const needsInitialPrefsSync =
-    trustLocalOverrides &&
-    ((cfgUiPrefsTs === 0 && Object.keys(localModOverrides).some((k) => k !== '_ts')) ||
-      (cfgUiPrefsTs > 0 && localOverrideTs > cfgUiPrefsTs));
+    hasScalarBackfillNeeded ||
+    (trustLocalOverrides &&
+      ((cfgUiPrefsTs === 0 && Object.keys(localModOverrides).some((k) => k !== '_ts' && k !== '_scalarSyncTriedTs')) ||
+        (cfgUiPrefsTs > 0 && localOverrideTs > cfgUiPrefsTs)));
   let currentCjkScale =
     normalizeCjkScale(localModOverrides.cjkFontScale) ||
     normalizeCjkScale(CFG_ROOT.cjkFontScale) ||
@@ -237,7 +270,7 @@
   }
   const FEAT = {
     i18n: effectiveModBool('i18n', false),
-    stepUnfold: effectiveModBool('claudeUxStepUnfold', true),
+    stepUnfold: effectiveModBool('claudeUxStepUnfold', false),
     collapseAnim: effectiveModBool('claudeUxCollapseAnimation', true),
     runningTimer: effectiveModBool('claudeUxRunningTimer', true),
     contextRing: effectiveModBool('claudeUxContextRing', true),
@@ -851,15 +884,88 @@
     document.querySelectorAll('.ag-code-fold-toggle, .ag-code-fold-bar').forEach((el) => el.remove());
   }
 
+  function workedTurnHasFinalReply(btn) {
+    const turn = btn && btn.closest ? btn.closest('[data-testid="agent-response"]') : null;
+    if (!turn) return true;
+    const parent = btn.parentElement;
+    const isDedicatedWrap = Boolean(parent && parent !== turn && parent.children.length <= 2);
+    const nextSib = btn.nextElementSibling;
+    const isNextFinalEl = Boolean(
+      nextSib &&
+        nextSib.matches &&
+        nextSib.matches(
+          '[data-testid="planner-response-text"], [data-markdown-root], .prose, .markdown, article, form, [role="radiogroup"], [data-testid*="artifact"], [data-testid*="question"]'
+        )
+    );
+    const expandedPanel =
+      !isDedicatedWrap && btn.getAttribute('aria-expanded') === 'true' && nextSib && !isNextFinalEl ? nextSib : null;
+    const stepWrap = isDedicatedWrap ? parent : null;
+    const anchor = stepWrap || expandedPanel || btn;
+    const isStrictlyAfterStepWrap = (el) => {
+      if (!el) return false;
+      if (el === btn || (btn.contains && btn.contains(el))) return false;
+      if (stepWrap && stepWrap.contains(el)) return false;
+      if (expandedPanel && (el === expandedPanel || expandedPanel.contains(el))) return false;
+      if (typeof anchor.compareDocumentPosition === 'function') {
+        const pos = anchor.compareDocumentPosition(el);
+        /* Ignore opening narration rendered ABOVE the Worked-for block; only content after it counts as final reply */
+        if (!(pos & 4)) return false;
+      }
+      if (
+        el.closest &&
+        el.closest(
+          'button[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="thinking-collapsible-trigger"], .sr-only, button'
+        )
+      ) {
+        return false;
+      }
+      return true;
+    };
+    const finalContainers = turn.querySelectorAll(
+      '[data-testid="planner-response-text"], [data-markdown-root], .prose, .markdown, article'
+    );
+    for (const el of finalContainers) {
+      if (!isStrictlyAfterStepWrap(el)) continue;
+      if ((el.textContent || '').trim().length > 0) return true;
+    }
+    const interactive = turn.querySelectorAll('form, [role="radiogroup"], [data-testid*="artifact"], [data-testid*="question"]');
+    for (const el of interactive) {
+      if (isStrictlyAfterStepWrap(el)) return true;
+    }
+    return false;
+  }
+
+  function isInterruptedWorkedTurn(btn, panes) {
+    const turn = btn && btn.closest ? btn.closest('[data-testid="agent-response"]') : null;
+    if (!turn) return false;
+    if (workedTurnHasFinalReply(btn)) return false;
+    const pane = (panes || []).find((p) => p && p.root && p.root.contains(turn));
+    const scope = (pane && pane.root) || turn.parentElement || document;
+    const allTurns = Array.from(
+      scope.querySelectorAll('[data-testid="agent-response"], [data-testid="user-input-step"], .agy-user-bubble')
+    );
+    const turnIdx = allTurns.indexOf(turn);
+    if (turnIdx !== -1 && turnIdx < allTurns.length - 1) return true;
+    /* Last turn with no final reply yet: only keep expanded once generation has stopped (cancelled / errored),
+       never prematurely while the final answer is about to start streaming. */
+    if (!pane) return false;
+    const stillGenerating = Boolean(
+      pane.inputBox.querySelector('button[data-testid="input-cancel-button"]') || paneHasWorkingHeading(pane.root)
+    );
+    return !stillGenerating;
+  }
+
   let lastSyncTs = 0;
   function syncStepStream() {
     rafPending = false;
     if (disposed) return;
     lastSyncTs = Date.now();
-    if (FEAT.stepUnfold) {
-      const workedBtns = document.querySelectorAll('button[data-testid="worked-for-collapsible"]');
-      for (const btn of workedBtns) {
-        const wrap = btn.parentElement;
+    const panes = collectPanes();
+    const workedBtns = document.querySelectorAll('button[data-testid="worked-for-collapsible"]');
+    for (const btn of workedBtns) {
+      const wrap = btn.parentElement;
+      const shouldUnfold = FEAT.stepUnfold || isInterruptedWorkedTurn(btn, panes);
+      if (shouldUnfold) {
         if (wrap && !wrap.hasAttribute('data-ag-inline-stream')) {
           wrap.setAttribute('data-ag-inline-stream', 'true');
         }
@@ -871,12 +977,11 @@
             btn.click();
           }
         }
+      } else if (wrap && wrap.hasAttribute('data-ag-inline-stream')) {
+        wrap.removeAttribute('data-ag-inline-stream');
       }
-    } else {
-      document.querySelectorAll('[data-ag-inline-stream]').forEach((el) => el.removeAttribute('data-ag-inline-stream'));
     }
     if (FEAT.collapseAnim) captureOpenToolPanels();
-    const panes = collectPanes();
     syncRunningToolIndicators(panes);
     syncInlinePillBoundaries();
     syncCodeBlocks();
@@ -8212,8 +8317,8 @@
           'stepUnfold',
           '自动展开回合步骤折叠',
           'Auto-Expand Turn Steps',
-          '回合结束时保持中间进展与工具摘要平铺可见，不被外层折叠吞没',
-          'Keeps mid-turn narration and tool summaries inline instead of collapsing them at turn end'
+          '默认仅对中途 steer / 停止打断的半截回合保展；开启后所有完整回合也默认平铺展开',
+          'Interrupted/steered partial turns stay expanded by default; enable to auto-expand completed turns too'
         ],
         [
           'claudeUxRunningTimer',
@@ -8690,14 +8795,32 @@
       .__agProjectCall('saveUiPrefs', reqPayload, 5000)
       .then((res) => {
         if (disposed) return;
-        if (!res || !res.ok) {
-          cancelLater(prefsSyncRetryTimer);
-          prefsSyncRetryTimer = later(() => {
-            if (!disposed && typeof window.__agProjectCall === 'function') {
-              window.__agProjectCall('saveUiPrefs', reqPayload, 5000).catch(() => {});
+        if (res && res.ok) {
+          const ackTs = Number(res.updatedAt) > 0 ? Math.floor(Number(res.updatedAt)) : 0;
+          if (ackTs > Number(localModOverrides._ts || 0)) {
+            localModOverrides._ts = ackTs;
+          }
+          const colorAcked =
+            !currentUserBubbleColor ||
+            normalizeUserBubbleColor(res.userBubbleColor) === currentUserBubbleColor;
+          if (colorAcked) {
+            delete localModOverrides._scalarSyncTriedTs;
+          } else if (ackTs > 0) {
+            localModOverrides._scalarSyncTriedTs = ackTs;
+          }
+          try {
+            if (typeof localStorage === 'object' && localStorage) {
+              localStorage.setItem(MODULE_STORAGE_KEY, JSON.stringify(localModOverrides));
             }
-          }, 450);
+          } catch {}
+          return;
         }
+        cancelLater(prefsSyncRetryTimer);
+        prefsSyncRetryTimer = later(() => {
+          if (!disposed && typeof window.__agProjectCall === 'function') {
+            window.__agProjectCall('saveUiPrefs', reqPayload, 5000).catch(() => {});
+          }
+        }, 450);
       })
       .catch(() => {});
   }

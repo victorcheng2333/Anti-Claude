@@ -1775,3 +1775,89 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   assert.equal(h.doc.getElementById('ag-cust-agent-actions'), null);
   h.close();
 });
+
+test('worked-for collapsible stays collapsed on completed replies, keeps steered/interrupted partial turns expanded, and never unfolds active pre-reply turns prematurely', { skip }, () => {
+  const html = `
+    <section>
+      <div data-testid="agent-response" id="turn-completed">
+        <div>
+          <button type="button" data-testid="worked-for-collapsible" id="btn-completed" aria-expanded="false">Worked for 12s</button>
+          <div><p>Mid-turn narration inside wrapper</p></div>
+        </div>
+        <div data-testid="planner-response-text"><p>Final complete answer.</p></div>
+      </div>
+
+      <div data-testid="agent-response" id="turn-flat-completed">
+        <button type="button" data-testid="worked-for-collapsible" id="btn-flat-completed" aria-expanded="false">Worked for 6s</button>
+        <div data-testid="planner-response-text"><p>Flat-sibling final answer.</p></div>
+      </div>
+
+      <div data-testid="agent-response" id="turn-steered">
+        <div data-testid="planner-response-text"><p>Opening narration BEFORE Worked-for wrapper</p></div>
+        <div>
+          <button type="button" data-testid="worked-for-collapsible" id="btn-steered" aria-expanded="false">Worked for 22s</button>
+          <div><p>Halfway work before user steered</p></div>
+        </div>
+        <div class="rounded-xl border"><button type="button">2 files changed +2 -2</button><ul><li>README.md</li></ul></div>
+      </div>
+
+      <div data-testid="user-input-step"><div data-testid="user-message-content">Steer message</div></div>
+
+      <div data-testid="agent-response" id="turn-active">
+        <h6 class="sr-only">Agent working</h6>
+        <div>
+          <button type="button" data-testid="worked-for-collapsible" id="btn-active" aria-expanded="false">Worked for 3s</button>
+          <div><p>Still streaming right before final reply</p></div>
+        </div>
+      </div>
+
+      <div id="antigravity.agentSidePanelInputBox">
+        <button type="button" data-testid="input-cancel-button">Stop</button>
+      </div>
+    </section>
+  `;
+
+  const h = mount('<section id="host"></section>', { modules: { claudeUxStepUnfold: false } });
+  h.doc.getElementById('host').innerHTML = html.replace(/^\s*<section>|<\/section>\s*$/g, '');
+  const clicked = [];
+  for (const id of ['btn-completed', 'btn-flat-completed', 'btn-steered', 'btn-active']) {
+    const btn = h.doc.getElementById(id);
+    btn.addEventListener('click', () => {
+      clicked.push(id);
+      btn.setAttribute('aria-expanded', btn.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
+    });
+  }
+
+  h.window.__t.syncStepStream();
+
+  // Completed turns with final replies (both nested wrapper and flat sibling layout) remain collapsed
+  assert.equal(h.doc.getElementById('btn-completed').getAttribute('aria-expanded'), 'false');
+  assert.equal(h.doc.getElementById('btn-completed').parentElement.hasAttribute('data-ag-inline-stream'), false);
+  assert.equal(h.doc.getElementById('btn-flat-completed').getAttribute('aria-expanded'), 'false');
+
+  // Mid-turn steered partial turn without final reply is auto-expanded
+  assert.equal(h.doc.getElementById('btn-steered').getAttribute('aria-expanded'), 'true');
+  assert.equal(h.doc.getElementById('btn-steered').parentElement.getAttribute('data-ag-inline-stream'), 'true');
+
+  // Active last turn still generating (cancel button present) is NOT prematurely expanded
+  assert.equal(h.doc.getElementById('btn-active').getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(clicked, ['btn-steered']);
+
+  // Once the last turn stops/cancels with no final reply, it expands so the interrupted trace stays visible
+  h.doc.querySelector('[data-testid="input-cancel-button"]').remove();
+  h.doc.querySelector('#turn-active > h6').textContent = 'Agent stopped';
+  h.window.__t.syncStepStream();
+  assert.equal(h.doc.getElementById('btn-active').getAttribute('aria-expanded'), 'true');
+  assert.equal(h.doc.getElementById('btn-active').parentElement.getAttribute('data-ag-inline-stream'), 'true');
+
+  h.cleanups.forEach((fn) => fn());
+  h.close();
+});
+
+test('subagent chips (.group/agent-ref and inline-pill) use borderless active-blue / idle-neutral styling and are not muted by step-rows button rules', () => {
+  const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  assert.match(css, /\[data-step-rows="true"\]\s+button:not\(\.inline-pill\)/);
+  assert.match(css, /\.group\\\/agent-ref/);
+  assert.match(css, /button\.inline-pill:is\(:has\(\[data-testid="conversation-pill-icon-subagent"\]\),\s*:has\(svg\.shrink-0\.opacity-70\)\)/);
+  assert.match(css, /\[data-testid="agent-status-done"\]/);
+});

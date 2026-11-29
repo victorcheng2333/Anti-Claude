@@ -15,7 +15,7 @@
     "zoomShortcuts": true,
     "customCss": true,
     "customJs": true,
-    "claudeUxStepUnfold": true,
+    "claudeUxStepUnfold": false,
     "claudeUxCollapseAnimation": true,
     "claudeUxRunningTimer": true,
     "claudeUxContextRing": true,

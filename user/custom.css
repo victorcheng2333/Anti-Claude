@@ -1358,7 +1358,7 @@ body .agy-selection-pill > button:hover > svg {
 
 /* 3.8 Interleaved Step Stream & Bi-Directional Collapse Animation */
 div[data-ag-inline-stream="true"] > button[data-testid="worked-for-collapsible"][aria-expanded="true"] {
-  display: none !important;
+  margin-bottom: 4px !important;
 }
 
 div[data-ag-inline-stream="true"] > button[data-testid="worked-for-collapsible"] + div {
@@ -1379,7 +1379,7 @@ div[data-ag-inline-stream="true"] > button[data-testid="worked-for-collapsible"]
 [data-testid="thinking-collapsible-trigger"],
 [data-testid="tool-group-collapsible"],
 [data-testid="ephemeral-tool-status"],
-[data-step-rows="true"] button {
+[data-step-rows="true"] button:not(.inline-pill) {
   font-family: var(--font-sans) !important;
   font-size: 13px !important;
   line-height: 1.45 !important;
@@ -1387,6 +1387,208 @@ div[data-ag-inline-stream="true"] > button[data-testid="worked-for-collapsible"]
   padding-top: 3px !important;
   padding-bottom: 3px !important;
   color: var(--muted-foreground, #787774) !important;
+}
+
+/* 3.8.1 Subagent inline references & Started chips: borderless active-blue / idle-neutral pills (light & dark) */
+.group\/agent-ref {
+  padding: 2px 8px 2px 6px !important;
+  border-radius: 6px !important;
+  gap: 5px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.4 !important;
+  border: none !important;
+  transition: background-color 140ms ease, color 140ms ease !important;
+}
+
+button.inline-pill:is(:has([data-testid="conversation-pill-icon-subagent"]), :has(svg.shrink-0.opacity-70)) {
+  padding: 0.1em 0.46em 0.14em 0.36em !important;
+  margin-inline: 1.5px !important;
+  border-radius: 6px !important;
+  gap: 4px !important;
+  font-size: calc(var(--ag-chat-font-size, 14px) * 0.92) !important;
+  font-weight: 500 !important;
+  line-height: 1.35 !important;
+  align-items: center !important;
+  vertical-align: -0.06em !important;
+  border: none !important;
+  transition: background-color 140ms ease, color 140ms ease !important;
+}
+
+/* Light mode — Active (running): crisp borderless Google-Blue tint */
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])),
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has(svg.shrink-0.opacity-70) {
+  background-color: rgba(47, 117, 195, 0.09) !important;
+  color: #1F5FA8 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])) > span,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has(svg.shrink-0.opacity-70) > span {
+  color: #1F5FA8 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])) svg,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has(svg.shrink-0.opacity-70) svg {
+  color: #2F75C3 !important;
+  opacity: 0.92 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])):hover,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has(svg.shrink-0.opacity-70):hover {
+  background-color: rgba(47, 117, 195, 0.15) !important;
+  color: #184C88 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])):hover > span,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has(svg.shrink-0.opacity-70):hover > span {
+  color: #184C88 !important;
+}
+
+/* Light mode — Completed (idle): quiet inline-code neutral fill + crisp ink + green check; lights up blue on hover */
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-done"]),
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]) {
+  background-color: #F1F2F4 !important;
+  color: #2E3036 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-done"]) > span,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]) > span {
+  color: #2E3036 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref [data-testid="agent-status-done"] {
+  color: #1B8A5A !important;
+  opacity: 0.88 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill [data-testid="conversation-pill-icon-subagent"] {
+  color: #5E6472 !important;
+  opacity: 0.88 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-done"]):hover,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]):hover {
+  background-color: rgba(47, 117, 195, 0.11) !important;
+  color: #1F5FA8 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-done"]):hover > span,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]):hover > span {
+  color: #1F5FA8 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]):hover [data-testid="conversation-pill-icon-subagent"] {
+  color: #2F75C3 !important;
+  opacity: 0.95 !important;
+}
+
+/* Light mode — Canceled / killed */
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]) {
+  background-color: #F4F4F2 !important;
+  color: #73726C !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]) > span,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]) svg {
+  color: #73726C !important;
+  opacity: 0.72 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]):hover {
+  background-color: #EAEAE6 !important;
+  color: #4A4945 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]):hover > span {
+  color: #4A4945 !important;
+}
+
+/* Dark mode — Active (running): luminous borderless Google-Blue tint */
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])),
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has(svg.shrink-0.opacity-70) {
+  background-color: rgba(96, 165, 250, 0.14) !important;
+  color: #8CC2FF !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])) > span,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has(svg.shrink-0.opacity-70) > span {
+  color: #8CC2FF !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])) svg,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has(svg.shrink-0.opacity-70) svg {
+  color: #6CA6F0 !important;
+  opacity: 0.94 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])):hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has(svg.shrink-0.opacity-70):hover {
+  background-color: rgba(96, 165, 250, 0.22) !important;
+  color: #B3D7FF !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:not(:has([data-testid="agent-status-done"], [data-testid="agent-status-canceled"], [data-testid="agent-status-killed"])):hover > span,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has(svg.shrink-0.opacity-70):hover > span {
+  color: #B3D7FF !important;
+}
+
+/* Dark mode — Completed (idle): quiet charcoal-neutral pill + green check; lights up blue on hover */
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-done"]),
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]) {
+  background-color: rgba(255, 255, 255, 0.075) !important;
+  color: #DFDFDC !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-done"]) > span,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]) > span {
+  color: #DFDFDC !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref [data-testid="agent-status-done"] {
+  color: #4ADE80 !important;
+  opacity: 0.88 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill [data-testid="conversation-pill-icon-subagent"] {
+  color: #9CA3AF !important;
+  opacity: 0.88 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-done"]):hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]):hover {
+  background-color: rgba(96, 165, 250, 0.16) !important;
+  color: #8CC2FF !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-done"]):hover > span,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]):hover > span {
+  color: #8CC2FF !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) button.inline-pill:has([data-testid="conversation-pill-icon-subagent"]):hover [data-testid="conversation-pill-icon-subagent"] {
+  color: #6CA6F0 !important;
+  opacity: 0.95 !important;
+}
+
+/* Dark mode — Canceled / killed */
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]) {
+  background-color: rgba(255, 255, 255, 0.05) !important;
+  color: #9B9A94 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]) > span,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]) svg {
+  color: #9B9A94 !important;
+  opacity: 0.72 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]):hover {
+  background-color: rgba(255, 255, 255, 0.09) !important;
+  color: #C4C3BD !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .group\/agent-ref:has([data-testid="agent-status-canceled"], [data-testid="agent-status-killed"]):hover > span {
+  color: #C4C3BD !important;
 }
 
 [data-testid="worked-for-collapsible"]:hover,

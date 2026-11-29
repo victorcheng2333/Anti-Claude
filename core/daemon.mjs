@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -202,6 +202,64 @@ const RELAUNCH_INTENT_FILE = path.join(STATE_DIR, 'relaunch-intent.json');
 let activeRelaunchPromise = null;
 let wakeMacBootstrap = null;
 let shuttingDown = false;
+let selfScriptWatcher = null;
+
+function sha256File(p) {
+  try {
+    const buf = fs.readFileSync(p);
+    if (!buf || buf.length === 0) return '';
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+export function isSupervisedDaemon(env = process.env, platform = process.platform, ppid = process.ppid) {
+  if (platform === 'darwin') {
+    return ppid === 1 || String(env.XPC_SERVICE_NAME || '').includes('anti-claude');
+  }
+  if (platform === 'linux') {
+    return Boolean(env.INVOCATION_ID);
+  }
+  return false;
+}
+
+export function createSelfScriptWatcher({
+  scriptPath = __filename,
+  statSigFn = statSig,
+  hashFileFn = sha256File,
+  validateSyntaxFn = (p) => {
+    try {
+      execFileSync(process.execPath, ['--check', p], { stdio: 'ignore', timeout: 3000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+} = {}) {
+  let lastStat = statSigFn(scriptPath);
+  const bootHash = hashFileFn(scriptPath);
+  return {
+    bootHash,
+    checkChanged() {
+      if (!bootHash) return { changed: false, reason: 'no_boot_hash' };
+      const curStat = statSigFn(scriptPath);
+      if (!curStat || curStat === 'missing' || curStat === lastStat) {
+        return { changed: false, reason: 'unchanged' };
+      }
+      const curHash = hashFileFn(scriptPath);
+      if (!curHash || curHash === bootHash) {
+        lastStat = curStat;
+        return { changed: false, reason: curHash ? 'same_content' : 'unreadable' };
+      }
+      if (!validateSyntaxFn(scriptPath)) {
+        return { changed: false, reason: 'syntax_invalid' };
+      }
+      lastStat = curStat;
+      return { changed: true, reason: 'content_changed', bootHash, curHash };
+    }
+  };
+}
 
 export function claimPidFile({
   pidFile = PID_FILE,
@@ -870,29 +928,48 @@ function sanitizeUiPrefs(raw) {
   return { modules, cjkFontScale, uiFontSize, chatFontSize, userBubbleColor, uiState, updatedAt };
 }
 
-function resolveEffectiveUserConfig(userConfigFile, rawCfg) {
+export function resolveEffectiveUserConfig(userConfigFile, rawCfg, { baseConfigFile = BASE_CONFIG_FILE } = {}) {
   const baseObj = rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? rawCfg : {};
   const prefs = sanitizeUiPrefs(readJsonOrFallback(UI_PREFS_FILE, null));
   if (!prefs) return baseObj;
 
   let manualConfigNewer = false;
+  let baseTemplate = null;
   if (prefs.updatedAt > 0) {
     try {
       const st = fs.statSync(userConfigFile, { throwIfNoEntry: false });
-      if (st && st.mtimeMs > prefs.updatedAt + 500) {
+      const baseSt = fs.statSync(baseConfigFile, { throwIfNoEntry: false });
+      if (st && st.mtimeMs > prefs.updatedAt + 500 && (!baseSt || st.mtimeMs > baseSt.mtimeMs + 500)) {
         const userRaw = readTextOrEmpty(userConfigFile);
-        const baseRaw = readTextOrEmpty(BASE_CONFIG_FILE);
+        const baseRaw = readTextOrEmpty(baseConfigFile);
         if (userRaw && userRaw !== baseRaw) {
           manualConfigNewer = true;
+          const parsedBase = readJsonOrFallback(baseConfigFile, null);
+          if (parsedBase && typeof parsedBase === 'object' && !Array.isArray(parsedBase)) {
+            baseTemplate = parsedBase;
+          }
         }
       }
     } catch {}
   }
 
   const rawMods = baseObj.modules && typeof baseObj.modules === 'object' ? baseObj.modules : {};
-  const mergedModules = manualConfigNewer
-    ? Object.assign({}, prefs.modules, rawMods)
-    : Object.assign({}, rawMods, prefs.modules);
+  const baseMods =
+    baseTemplate && baseTemplate.modules && typeof baseTemplate.modules === 'object' ? baseTemplate.modules : null;
+  let mergedModules;
+  if (manualConfigNewer) {
+    if (baseMods) {
+      const manualModDiff = {};
+      for (const [k, v] of Object.entries(rawMods)) {
+        if (v !== baseMods[k]) manualModDiff[k] = v;
+      }
+      mergedModules = Object.assign({}, rawMods, prefs.modules, manualModDiff);
+    } else {
+      mergedModules = Object.assign({}, prefs.modules, rawMods);
+    }
+  } else {
+    mergedModules = Object.assign({}, rawMods, prefs.modules);
+  }
   const mergedUiState = Object.assign(
     {},
     baseObj.uiState && typeof baseObj.uiState === 'object' ? baseObj.uiState : {},
@@ -903,16 +980,23 @@ function resolveEffectiveUserConfig(userConfigFile, rawCfg) {
     uiState: mergedUiState,
     uiPrefsUpdatedAt: prefs.updatedAt || Date.now()
   });
-  if (prefs.cjkFontScale && (!manualConfigNewer || !baseObj.cjkFontScale)) {
+
+  const scalarOverriddenInConfig = (key) => {
+    if (!manualConfigNewer) return false;
+    if (baseObj[key] === undefined || baseObj[key] === null || baseObj[key] === '') return false;
+    return baseTemplate ? baseObj[key] !== baseTemplate[key] : true;
+  };
+
+  if (prefs.cjkFontScale && !scalarOverriddenInConfig('cjkFontScale')) {
     out.cjkFontScale = prefs.cjkFontScale;
   }
-  if (prefs.uiFontSize && (!manualConfigNewer || !baseObj.uiFontSize)) {
+  if (prefs.uiFontSize && !scalarOverriddenInConfig('uiFontSize')) {
     out.uiFontSize = prefs.uiFontSize;
   }
-  if (prefs.chatFontSize && (!manualConfigNewer || !baseObj.chatFontSize)) {
+  if (prefs.chatFontSize && !scalarOverriddenInConfig('chatFontSize')) {
     out.chatFontSize = prefs.chatFontSize;
   }
-  if (prefs.userBubbleColor && (!manualConfigNewer || !baseObj.userBubbleColor)) {
+  if (prefs.userBubbleColor && !scalarOverriddenInConfig('userBubbleColor')) {
     out.userBubbleColor = prefs.userBubbleColor;
   }
   return out;
@@ -982,6 +1066,7 @@ function rebuildBundleIfNeeded() {
     statSig(CORE_I18N_FILE),
     statSig(CORE_RUNTIME_FILE),
     statSig(userConfigFile),
+    statSig(BASE_CONFIG_FILE),
     statSig(UI_PREFS_FILE),
     statSig(userCssFile),
     statSig(userJsFile),
@@ -4285,6 +4370,38 @@ const endpointConsecutiveFailures = new Map();
 async function sync(opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
   checkPidOwnership();
+  if (!readOnly && selfScriptWatcher && !activeRelaunchPromise && !shuttingDown) {
+    const selfChange = selfScriptWatcher.checkChanged();
+    if (selfChange.changed) {
+      if (process.stdout && process.stdout.isTTY) {
+        console.log('[Anti-Claude Daemon] Detected daemon.mjs change on disk (TTY mode; restart manually to apply).');
+        selfScriptWatcher = null;
+      } else {
+        shuttingDown = true;
+        const supervised = isSupervisedDaemon();
+        console.log(
+          `[Anti-Claude Daemon] Detected daemon.mjs change on disk; exiting for ${supervised ? 'supervisor' : 'detached'} reload`
+        );
+        for (const [, entry] of attachedTargets.entries()) {
+          try {
+            entry.ws.close();
+          } catch {}
+        }
+        removeOwnPidFile(PID_FILE);
+        if (!supervised) {
+          try {
+            const child = spawn(process.execPath, process.argv.slice(1), {
+              detached: true,
+              stdio: 'ignore',
+              env: process.env
+            });
+            child.unref();
+          } catch {}
+        }
+        process.exit(0);
+      }
+    }
+  }
   if (isSyncing) return;
   isSyncing = true;
   syncTickCount = (syncTickCount + 1) % 6000;
@@ -4585,6 +4702,9 @@ if (isMainModule) {
     }
     process.exit(0);
   } else {
+    if (process.env.ANTI_CLAUDE_NO_SELF_RELOAD !== '1') {
+      selfScriptWatcher = createSelfScriptWatcher();
+    }
     rebuildBundleIfNeeded();
     console.log(`[Anti-Claude Daemon] Started (${cachedVersion}) | userDir=${USER_DIR} | sqlite=${Boolean(DatabaseSync)}`);
     await sync();
