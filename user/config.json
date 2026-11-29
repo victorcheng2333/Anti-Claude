@@ -22,7 +22,7 @@
     "claudeUxModelMenu": true,
     "claudeUxInlineUndo": true,
     "claudeUxFolderStatus": true,
-    "claudeUxRecentSection": true,
+    "claudeUxRecentSection": false,
     "claudeUxProjects": true,
     "claudeUxHideSidebarProjects": false,
     "claudeUxCustomizations": true,

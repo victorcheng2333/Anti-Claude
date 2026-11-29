@@ -391,12 +391,6 @@ test('sidebar folder status badges & top Recents: aggregates collapsed folders, 
   assert.equal(badgesA[1].textContent.trim(), '1', 'hidden hideFromConversationList sessions do not count as ghost unread');
   assert.equal(badgesB.length, 0, 'expanded proj-b suppresses folder badges');
 
-  const recentToggle = h.doc.querySelector('#ag-claude-recent-section [data-ag-recent-toggle]');
-  assert.ok(recentToggle, 'compact Recents section mounts collapsed by default');
-  assert.equal(recentToggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row').length, 0);
-  recentToggle.click();
-
   const recentRows = h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row');
   assert.equal(recentRows.length, 3);
   assert.deepEqual(
@@ -581,10 +575,10 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxProjects":false/);
 
   const recentSwitch = panel.querySelector('[data-ag-cux-switch="claudeUxRecentSection"]');
-  assert.equal(recentSwitch.getAttribute('aria-checked'), 'true');
-  recentSwitch.click();
   assert.equal(recentSwitch.getAttribute('aria-checked'), 'false');
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxRecentSection":false/);
+  recentSwitch.click();
+  assert.equal(recentSwitch.getAttribute('aria-checked'), 'true');
+  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxRecentSection":true/);
 
   const hideProjSwitch = panel.querySelector('[data-ag-cux-switch="claudeUxHideSidebarProjects"]');
   assert.equal(hideProjSwitch.getAttribute('aria-checked'), 'false');

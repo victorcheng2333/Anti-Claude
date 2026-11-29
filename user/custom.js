@@ -293,7 +293,7 @@
     modelMenu: effectiveModBool('claudeUxModelMenu', true),
     inlineUndo: effectiveModBool('claudeUxInlineUndo', true),
     folderStatus: effectiveModBool('claudeUxFolderStatus', true),
-    recentSection: effectiveModBool('claudeUxRecentSection', true),
+    recentSection: effectiveModBool('claudeUxRecentSection', false),
     projects: effectiveModBool('claudeUxProjects', true),
     hideSidebarProjects: effectiveModBool('claudeUxHideSidebarProjects', false),
     customizations: effectiveModBool('claudeUxCustomizations', true),
@@ -5811,7 +5811,7 @@
         if (v === '1' || v === '0') return v === '1';
       }
     } catch {}
-    return typeof CFG_UI_STATE.recentCollapsed === 'boolean' ? CFG_UI_STATE.recentCollapsed : true;
+    return Boolean(CFG_UI_STATE.recentCollapsed);
   })();
   let unifiedRecentCollapsed = (() => {
     try {
