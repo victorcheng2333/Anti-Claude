@@ -997,6 +997,7 @@
       if (typeof closeQuotaPopover === 'function') closeQuotaPopover();
     }
     syncModelTriggerDisplay();
+    hideNativeModelTriggerTooltips();
     syncSidebarEnhancements();
     syncProjectsWorkspace();
     syncOverviewPanel(false);
@@ -4654,10 +4655,104 @@
     }
   };
 
+  const NATIVE_MODEL_TRIGGER_SEL = 'button[data-testid="model-selector-trigger"]';
+  const MODEL_TOOLTIP_TEXT_RE =
+    /(?:Select\s+Model|选择模型|Applies\s+to\s+(?:\/btw\s+and\s+)?messages\s+sent\s+after\s+this\s+turn|将用于\s*(?:\/btw\s*及)?本轮之后的新消息)/i;
+  let modelTooltipClearTimer = 0;
+
+  function clearModelTooltipSuppression(clearNodes = false) {
+    if (modelTooltipClearTimer) {
+      cancelLater(modelTooltipClearTimer);
+      modelTooltipClearTimer = 0;
+    }
+    if (document.documentElement) {
+      document.documentElement.removeAttribute('data-ag-hide-model-tooltip');
+    }
+    if (clearNodes) {
+      document.querySelectorAll('[data-ag-hidden-model-tooltip]').forEach((el) => {
+        el.removeAttribute('data-ag-hidden-model-tooltip');
+      });
+    }
+  }
+
+  function hideNativeModelTriggerTooltips() {
+    if (disposed || !FEAT.modelMenu || isCustomCssDisabled()) {
+      clearModelTooltipSuppression(true);
+      return;
+    }
+    const matchedHosts = new Set();
+    for (const btn of document.querySelectorAll(NATIVE_MODEL_TRIGGER_SEL)) {
+      const desc = btn.getAttribute('aria-describedby');
+      if (!desc) continue;
+      for (const id of desc.trim().split(/\s+/)) {
+        if (!id) continue;
+        const target = document.getElementById(id);
+        if (!target || (target.id && target.id.startsWith('ag-'))) continue;
+        const host = target.closest('[data-base-ui-portal], [data-radix-popper-content-wrapper]') || target;
+        matchedHosts.add(host);
+      }
+    }
+    const portals = document.querySelectorAll(
+      '[data-base-ui-portal], [data-radix-popper-content-wrapper], body > [role="tooltip"]'
+    );
+    for (const portal of portals) {
+      if (portal.id && portal.id.startsWith('ag-')) continue;
+      if (portal.querySelector('[role="menu"], [role="listbox"], [role="dialog"], [data-hover-card-popup]')) {
+        continue;
+      }
+      const txt = (portal.textContent || '').trim();
+      if (txt && txt.length <= 180 && MODEL_TOOLTIP_TEXT_RE.test(txt)) {
+        matchedHosts.add(portal);
+      }
+    }
+    for (const host of matchedHosts) {
+      if (host.getAttribute('data-ag-hidden-model-tooltip') !== '1') {
+        host.setAttribute('data-ag-hidden-model-tooltip', '1');
+      }
+    }
+    for (const stale of document.querySelectorAll('[data-ag-hidden-model-tooltip="1"]')) {
+      if (!matchedHosts.has(stale)) {
+        stale.removeAttribute('data-ag-hidden-model-tooltip');
+      }
+    }
+  }
+
+  const onModelTriggerHoverCapture = (ev) => {
+    if (disposed || !FEAT.modelMenu || isCustomCssDisabled()) return;
+    const t = ev.target;
+    const trigger = t && t.closest && t.closest(NATIVE_MODEL_TRIGGER_SEL);
+    if (trigger) {
+      if (modelTooltipClearTimer) {
+        cancelLater(modelTooltipClearTimer);
+        modelTooltipClearTimer = 0;
+      }
+      if (document.documentElement) {
+        document.documentElement.setAttribute('data-ag-hide-model-tooltip', '1');
+      }
+      if (ev.type === 'pointerover' || ev.type === 'pointermove' || ev.type === 'mouseover') {
+        ev.stopPropagation();
+      }
+      hideNativeModelTriggerTooltips();
+      return;
+    }
+    if (document.documentElement && document.documentElement.getAttribute('data-ag-hide-model-tooltip') === '1') {
+      if (!modelTooltipClearTimer) {
+        modelTooltipClearTimer = later(() => {
+          modelTooltipClearTimer = 0;
+          clearModelTooltipSuppression(false);
+        }, 420);
+      }
+    }
+  };
+
   document.addEventListener('pointerdown', onModelTriggerPointerDown, true);
   document.addEventListener('mousedown', onModelTriggerSwallowMouseClick, true);
   document.addEventListener('click', onModelTriggerSwallowMouseClick, true);
   document.addEventListener('keydown', onModelPopoverKeyDown, true);
+  document.addEventListener('pointerover', onModelTriggerHoverCapture, true);
+  document.addEventListener('pointermove', onModelTriggerHoverCapture, true);
+  document.addEventListener('mouseover', onModelTriggerHoverCapture, true);
+  document.addEventListener('focusin', onModelTriggerHoverCapture, true);
   later(() => {
     if (!disposed && FEAT.modelMenu) ensureOrchestratorRolesLoaded();
   }, 600);
@@ -15894,6 +15989,10 @@
     document.removeEventListener('mousedown', onModelTriggerSwallowMouseClick, true);
     document.removeEventListener('click', onModelTriggerSwallowMouseClick, true);
     document.removeEventListener('keydown', onModelPopoverKeyDown, true);
+    document.removeEventListener('pointerover', onModelTriggerHoverCapture, true);
+    document.removeEventListener('pointermove', onModelTriggerHoverCapture, true);
+    document.removeEventListener('mouseover', onModelTriggerHoverCapture, true);
+    document.removeEventListener('focusin', onModelTriggerHoverCapture, true);
     document.removeEventListener('contextmenu', onNativeContextMenuCapture, true);
     document.removeEventListener('click', onRevertButtonClick, true);
     document.removeEventListener('keydown', onInlineEditDocKeyDown, true);
@@ -15997,6 +16096,7 @@
     clearSidebarHideNativeProjects();
     clearPinnedSidebarRowTooltips();
     clearProjHoverCardSuppression(true);
+    clearModelTooltipSuppression(true);
     if (docRoot && docRoot.getAttribute('lang') === 'zh-CN') {
       if (hadDocLang && origDocLang !== null) docRoot.setAttribute('lang', origDocLang);
       else docRoot.removeAttribute('lang');

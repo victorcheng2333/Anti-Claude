@@ -507,7 +507,7 @@ html:not([data-ag-theme-mode="dark"])[data-ag-preset] body:not(.dark) {
 }
 
 /* ============================================================================
- * 2. Dark Mode · Claude Neutral Warm Charcoal (#212120 / #191918)
+ * 2. Dark Mode · Claude Neutral Warm Charcoal (#212120 / #1D1D1C)
  * ============================================================================ */
 html[data-ag-theme-mode="dark"],
 html[data-ag-theme-mode="dark"] body,
@@ -532,11 +532,11 @@ html[data-ag-preset] body[data-agy-theme].dark {
   --muted-foreground: #8E8D88 !important;
   --placeholder: #72716C !important;
 
-  --shell: #191918 !important;
-  --sidebar: #191918 !important;
-  --vscode-sideBar-background: #191918 !important;
+  --shell: #1D1D1C !important;
+  --sidebar: #1D1D1C !important;
+  --vscode-sideBar-background: #1D1D1C !important;
   --sidebar-secondary: #2F2F2D !important;
-  --sidebar-muted: #252523 !important;
+  --sidebar-muted: #272725 !important;
   --sidebar-border: rgba(255, 255, 255, 0.08) !important;
 
   --card: #2A2A28 !important;
@@ -546,8 +546,8 @@ html[data-ag-preset] body[data-agy-theme].dark {
   --border: rgba(255, 255, 255, 0.09) !important;
 
   --glass: #2A2A28 !important;
-  --onyx-frame: #191918 !important;
-  --onyx-well: #191918 !important;
+  --onyx-frame: #1D1D1C !important;
+  --onyx-well: #1D1D1C !important;
   --onyx-raised: #2A2A28 !important;
   --onyx-selected: #2F2F2D !important;
   --onyx-key: #323230 !important;
@@ -572,12 +572,12 @@ html[data-ag-preset] body[data-agy-theme].dark {
   --ag-send-btn-hover-bg: #FFFFFF;
   --ag-send-btn-border: #ECECEA;
   --ag-send-btn-shadow: none !important;
-  --ag-sidebar-fg: #ECECEA;
-  --ag-sidebar-row-fg: #ECECEA;
-  --ag-sidebar-header-fg: #ECECEA;
-  --ag-sidebar-header-title-fg: #ECECEA;
+  --ag-sidebar-fg: #B8B7B2;
+  --ag-sidebar-row-fg: #B8B7B2;
+  --ag-sidebar-header-fg: #B8B7B2;
+  --ag-sidebar-header-title-fg: #B8B7B2;
   --ag-sidebar-selected-fg: #ECECEA;
-  --ag-sidebar-muted-fg: #8E8D88;
+  --ag-sidebar-muted-fg: #7C7B76;
 }
 
 /* 白天侧栏选中胶囊：清除原生 1px 内阴影描边，与「最近对话」统一为纯平 #EFEFED 胶囊 */
@@ -612,6 +612,67 @@ html body .bg-sidebar :is([data-active="true"], [data-active=""]) span.truncate 
   text-shadow: none !important;
   color: var(--ag-sidebar-fg, #141413) !important;
   -webkit-font-smoothing: antialiased !important;
+}
+
+/* 夜间侧栏层次收暗：未选中退为柔和暖灰 #B8B7B2，图标降半档至 #8E8D88，选中或悬停再提亮至 #ECECEA */
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is(
+  [data-testid="sidebar-navigation-items"] a,
+  [data-testid="sidebar-navigation-items"] button,
+  [data-testid="settings-button"],
+  button[data-testid="project-header"],
+  button[data-project-card="true"]
+):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"]),
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is(
+  [data-testid="sidebar-navigation-items"] a,
+  [data-testid="sidebar-navigation-items"] button,
+  [data-testid="settings-button"],
+  button[data-testid="project-header"],
+  button[data-project-card="true"]
+):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"]) span.truncate,
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], [data-active="true"], [data-active=""], :hover),
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], [data-active="true"], [data-active=""], :hover) :is(span.truncate, [class*="truncate"]),
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) aside :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], [data-active="true"], [data-active=""], :hover) :is(span.truncate, [class*="truncate"]) {
+  color: var(--ag-sidebar-selected-fg, #ECECEA) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is(
+  [data-testid="sidebar-navigation-items"] a,
+  [data-testid="sidebar-navigation-items"] button,
+  [data-testid="settings-button"],
+  button[data-testid="project-header"],
+  button[data-project-card="true"]
+) svg {
+  color: #8E8D88 !important;
+  transition: color 110ms ease !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is(
+  [data-testid="sidebar-navigation-items"] a,
+  [data-testid="sidebar-navigation-items"] button,
+  [data-testid="settings-button"],
+  button[data-testid="project-header"],
+  button[data-project-card="true"]
+):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"]) svg {
+  color: #D8D7D2 !important;
+}
+
+/* 夜间左上角「+ New Conversation」按钮：柔化描边与底色，避免抢占视觉焦点 */
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is(
+  [data-testid="new-conversation-button"],
+  [data-testid="sidebar-navigation-items"] a[href="/"]
+) {
+  background-color: rgba(255, 255, 255, 0.03) !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  box-shadow: none !important;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is(
+  [data-testid="new-conversation-button"],
+  [data-testid="sidebar-navigation-items"] a[href="/"]
+):hover {
+  background-color: rgba(255, 255, 255, 0.065) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 html body .bg-sidebar .group\/section-header :is(h2, button, span.truncate),
@@ -1187,6 +1248,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is([data-testid="planner-
 .agy-sheet[data-sheet-inset] [data-main-content-body]:not(:has([data-browser-hole="true"]))::after,
 .agy-inset-shell [data-side-panel-body]:not(:has([data-browser-hole="true"]))::after {
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .agy-sheet[data-sheet-inset] [data-main-content-body]:not(:has([data-browser-hole="true"]))::after,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .agy-inset-shell [data-side-panel-body]:not(:has([data-browser-hole="true"]))::after {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.065) !important;
 }
 
 /* 3.7b Selection Action Pill (.agy-selection-pill: Quote / Side Question / Comment / Add to Chat) */
@@ -1793,8 +1859,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] {
-  background-color: #191918 !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.085) !important;
+  background-color: #1D1D1C !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.075) !important;
 }
 
 [data-testid="settings-sidebar"] > div.overflow-y-auto {
@@ -1872,7 +1938,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary),
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary) span {
-  color: #ECECEA !important;
+  color: #B8B7B2 !important;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not(.bg-sidebar-secondary):hover {
@@ -1881,6 +1947,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not(.bg-sidebar-secondary):hover {
   background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary):hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary):hover span {
+  color: #ECECEA !important;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"].bg-sidebar-secondary {
@@ -1909,7 +1980,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]).bg-sidebar-secondary,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]).bg-sidebar-secondary span {
-  color: #FFFFFF !important;
+  color: #ECECEA !important;
 }
 
 /* 底部个人账户卡片：保持昵称浓黑、邮箱次灰双层排版 */
@@ -2047,6 +2118,18 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #antigravity\.agentSidePan
   opacity: 1 !important;
   color: #9A9994 !important;
   margin-left: 3px !important;
+}
+
+/* 隐藏原生模型选择按钮的悬停提示（Select Model / Applies to /btw ...），避免遮挡输入框 */
+[data-ag-hidden-model-tooltip="1"],
+html[data-ag-hide-model-tooltip="1"] [data-base-ui-portal]:has([role="tooltip"]),
+html[data-ag-hide-model-tooltip="1"] [data-base-ui-portal]:has([data-tooltip-popup]),
+html[data-ag-hide-model-tooltip="1"] [data-base-ui-portal]:has([data-slot="tooltip-content"]),
+html[data-ag-hide-model-tooltip="1"] body > [role="tooltip"]:not(#ag-recent-hover-card):not(#ag-live-metrics-tooltip),
+html[data-ag-hide-model-tooltip="1"] [data-radix-popper-content-wrapper]:has([role="tooltip"]) {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* Claude 极简分层模型菜单（主面板 + 右侧二级面板） */
@@ -3497,12 +3580,12 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-hdr,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-hdr span {
-  color: #8E8D88 !important;
+  color: #7C7B76 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-hdr:hover,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-hdr:hover span {
-  color: #ECECEA !important;
+  color: #B8B7B2 !important;
 }
 
 #ag-claude-recent-section .ag-recent-chevron {
@@ -3614,9 +3697,10 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-title {
-  color: #ECECEA !important;
+  color: #B8B7B2 !important;
 }
 
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-row:hover .ag-recent-title,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-row[data-active="true"] .ag-recent-title {
   color: #ECECEA !important;
   font-weight: 400 !important;
@@ -3647,7 +3731,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-side,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-side span {
-  color: #8A8984 !important;
+  color: #7C7B76 !important;
 }
 
 #ag-claude-recent-section .ag-recent-more {
@@ -4034,7 +4118,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary span {
-  color: #ECECEA !important;
+  color: #B8B7B2 !important;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary:hover {
@@ -4043,6 +4127,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary:hover {
   background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary:hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary:hover span {
+  color: #ECECEA !important;
 }
 
 #ag-claude-ux-settings-panel {
@@ -7395,6 +7484,10 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] #ag-settings-stats-toggle:not(.bg-sidebar-secondary) .ag-settings-stats-lbl {
+  color: #B8B7B2 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] #ag-settings-stats-toggle:not(.bg-sidebar-secondary):hover .ag-settings-stats-lbl {
   color: #ECECEA !important;
 }
 
