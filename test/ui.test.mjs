@@ -391,6 +391,12 @@ test('sidebar folder status badges & top Recents: aggregates collapsed folders, 
   assert.equal(badgesA[1].textContent.trim(), '1', 'hidden hideFromConversationList sessions do not count as ghost unread');
   assert.equal(badgesB.length, 0, 'expanded proj-b suppresses folder badges');
 
+  const recentToggle = h.doc.querySelector('#ag-claude-recent-section [data-ag-recent-toggle]');
+  assert.ok(recentToggle, 'compact Recents section mounts collapsed by default');
+  assert.equal(recentToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row').length, 0);
+  recentToggle.click();
+
   const recentRows = h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row');
   assert.equal(recentRows.length, 3);
   assert.deepEqual(

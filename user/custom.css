@@ -3424,24 +3424,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[da
   display: none !important;
 }
 
-/* 顶部最近对话区块（compact 模式）：让直接父容器成为纵向 flex 布局，确保下方原生虚拟列表严格占满剩余高度并由 [data-testid="conversation-list-sidebar"] 正常内部滚动 */
-div:has(> #ag-claude-recent-section[data-mode="compact"]) {
-  display: flex !important;
-  flex-direction: column !important;
-  min-height: 0 !important;
-  overflow: hidden !important;
-}
-
-#ag-claude-recent-section[data-mode="compact"] {
-  max-height: 45% !important;
-  overflow-y: auto !important;
-}
-
-#ag-claude-recent-section[data-mode="compact"] + div {
-  height: auto !important;
-  flex: 1 1 0% !important;
-  min-height: 0 !important;
-  overflow: hidden !important;
+/* 顶部最近对话区块（compact 模式）：直接挂在原生 [data-testid="conversation-list-sidebar"] 顶部，与 Projects 共享原生单一滚动容器（零 JS 滚轮劫持、零闪烁） */
+[data-testid="conversation-list-sidebar"] > #ag-claude-recent-section[data-mode="compact"] {
+  padding-left: var(--ag-recent-compact-px, 8px) !important;
+  padding-right: var(--ag-recent-compact-px, 8px) !important;
+  margin-bottom: 14px !important;
 }
 
 /* 统一侧栏模式（unified）：原生虚拟列表仅承接顶部的置顶对话，高度严丝合缝，与下方全量「最近对话」共享外层单一滚动条 */

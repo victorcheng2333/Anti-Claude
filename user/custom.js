@@ -4742,7 +4742,7 @@
         cancelLater(modelTooltipClearTimer);
         modelTooltipClearTimer = 0;
       }
-      if (document.documentElement) {
+      if (document.documentElement && document.documentElement.getAttribute('data-ag-hide-model-tooltip') !== '1') {
         document.documentElement.setAttribute('data-ag-hide-model-tooltip', '1');
       }
       if (ev.type === 'pointerover' || ev.type === 'pointermove' || ev.type === 'mouseover') {
@@ -5811,7 +5811,7 @@
         if (v === '1' || v === '0') return v === '1';
       }
     } catch {}
-    return Boolean(CFG_UI_STATE.recentCollapsed);
+    return typeof CFG_UI_STATE.recentCollapsed === 'boolean' ? CFG_UI_STATE.recentCollapsed : true;
   })();
   let unifiedRecentCollapsed = (() => {
     try {
@@ -5899,7 +5899,10 @@
 
   /* Left sidebar & Recents rely on native CSS `text-autospace: normal` (1/8em optical boundary, matching right-pane prose
    * without mutating DOM text nodes or polluting copied conversation titles with extra ASCII spaces). */
-  function restoreLegacySidebarCjkNodes() {
+  let legacySidebarCjkCleaned = false;
+  function restoreLegacySidebarCjkNodes(force = false) {
+    if (legacySidebarCjkCleaned && !force) return;
+    legacySidebarCjkCleaned = true;
     document.querySelectorAll('[data-ag-orig-cjk]').forEach((el) => {
       const orig = el.getAttribute('data-ag-orig-cjk');
       el.removeAttribute('data-ag-orig-cjk');
@@ -5966,10 +5969,19 @@
     return PENDING_BELL_SVG;
   }
 
+  function getSidebarVirtualListEl(sidebar) {
+    if (!sidebar) return null;
+    for (let ch = sidebar.firstElementChild; ch; ch = ch.nextElementSibling) {
+      if (ch.id !== 'ag-claude-recent-section') return ch;
+    }
+    return null;
+  }
+
   function findSidebarBindings() {
     const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
     if (!sidebar) return null;
-    let f = activeReactFiber(sidebar.firstElementChild || sidebar) || activeReactFiber(sidebar);
+    const virtualListEl = getSidebarVirtualListEl(sidebar);
+    let f = activeReactFiber(virtualListEl || sidebar) || activeReactFiber(sidebar);
     let store = null;
     let router = null;
     let stepHandler = null;
@@ -7007,8 +7019,13 @@
         projHoverCardClearTimer = 0;
       }
       if (row.getAttribute('data-pinned') === 'true') {
-        if (document.documentElement) document.documentElement.removeAttribute('data-ag-hide-proj-hovercard');
-      } else if (document.documentElement) {
+        if (document.documentElement && document.documentElement.hasAttribute('data-ag-hide-proj-hovercard')) {
+          document.documentElement.removeAttribute('data-ag-hide-proj-hovercard');
+        }
+      } else if (
+        document.documentElement &&
+        document.documentElement.getAttribute('data-ag-hide-proj-hovercard') !== '1'
+      ) {
         document.documentElement.setAttribute('data-ag-hide-proj-hovercard', '1');
       }
       return;
@@ -7105,12 +7122,14 @@
     const mode = isUnified ? 'unified' : 'compact';
 
     let sec = document.getElementById('ag-claude-recent-section');
-    const desiredRef = isUnified ? sbParent.nextSibling : sbParent;
-    const wrongParent = !sec || sec.parentElement !== sbGrand;
+    const nativeListChild = getSidebarVirtualListEl(bindings.sidebar);
+    const targetParent = isUnified ? sbGrand : bindings.sidebar;
+    const desiredRef = isUnified ? sbParent.nextSibling : nativeListChild;
+    const wrongParent = !sec || sec.parentElement !== targetParent;
     const wrongPosition =
       sec &&
-      sec.parentElement === sbGrand &&
-      (isUnified ? sec.previousSibling !== sbParent : sec.nextSibling !== sbParent);
+      sec.parentElement === targetParent &&
+      (isUnified ? sec.previousSibling !== sbParent : sec.nextSibling !== nativeListChild);
 
     if (wrongParent) {
       if (sec) sec.remove();
@@ -7275,16 +7294,26 @@
         },
         true
       );
-      sbGrand.insertBefore(sec, desiredRef);
+      targetParent.insertBefore(sec, desiredRef);
       recentLastSig = '';
     } else if (wrongPosition) {
-      sbGrand.insertBefore(sec, desiredRef);
+      targetParent.insertBefore(sec, desiredRef);
       recentLastSig = '';
     }
 
     if (sec.getAttribute('data-mode') !== mode) {
       sec.setAttribute('data-mode', mode);
       recentLastSig = '';
+    }
+
+    if (mode === 'compact') {
+      const padL = parseFloat(window.getComputedStyle ? window.getComputedStyle(bindings.sidebar).paddingLeft : '0') || 0;
+      const neededPx = `${Math.max(0, Math.round((8 - padL) * 10) / 10)}px`;
+      if (sec.style.getPropertyValue('--ag-recent-compact-px') !== neededPx) {
+        sec.style.setProperty('--ag-recent-compact-px', neededPx);
+      }
+    } else if (sec.style.getPropertyValue('--ag-recent-compact-px')) {
+      sec.style.removeProperty('--ag-recent-compact-px');
     }
 
     if (recentRenamingId && sec.querySelector('[data-ag-recent-rename-input]')) {
@@ -7343,6 +7372,31 @@
         : `<div class="ag-recent-empty">${escapeHtml(L('暂无最近对话', 'No recent conversations'))}</div>`;
 
     sec.innerHTML = `${headerHtml}${rowsHtml}`;
+  }
+
+  let sidebarVirtualSyncTimer = 0;
+  function scheduleSidebarVirtualSync() {
+    if (disposed || sidebarVirtualSyncTimer) return;
+    sidebarVirtualSyncTimer = later(() => {
+      sidebarVirtualSyncTimer = 0;
+      if (disposed) return;
+      const scrollBox = document.querySelector('[data-testid="conversation-list-sidebar"]');
+      if (!scrollBox) return;
+      if ((FEAT.recentSection || FEAT.hideSidebarProjects) && !document.getElementById('ag-claude-recent-section')) {
+        syncSidebarEnhancements();
+        return;
+      }
+      syncPinnedSidebarRowTooltips(scrollBox);
+      if (FEAT.folderStatus && scrollBox.querySelector('button[data-testid="project-header"][aria-expanded="false"]')) {
+        const bindings = findSidebarBindings();
+        if (bindings && bindings.store) {
+          const state = bindings.store.getState();
+          const activeId = getActiveCascadeId();
+          const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+          syncFolderStatusBadges(bindings, state, activeId, hasFocus);
+        }
+      }
+    }, 160);
   }
 
   function scheduleSidebarSync() {
@@ -7411,7 +7465,7 @@
   window.addEventListener('resize', hideRecentHoverCard);
   document.addEventListener('pointerover', onDocProjHoverPointerOver, true);
   document.addEventListener('mouseover', onDocProjHoverPointerOver, true);
-  document.addEventListener('scroll', onDocScrollHideRecentHover, true);
+  document.addEventListener('scroll', onDocScrollHideRecentHover, { capture: true, passive: true });
 
   /* ==========================================================================
    * 8b. Live Zero-Reload UI Localization Engine (`i18n`, off / English by default)
@@ -13785,7 +13839,7 @@
       scrollBox.removeAttribute('data-ag-sb-unified');
       scrollBox.style.removeProperty('--ag-sb-pinned-height');
     }
-    const list = scrollBox && scrollBox.firstElementChild;
+    const list = getSidebarVirtualListEl(scrollBox);
     if (!list) return;
     list.style.removeProperty('--ag-sb-proj-shift');
     delete list.dataset.agProjIdx;
@@ -13813,7 +13867,7 @@
       return;
     }
     const { host: sbParent } = getSidebarListHost(scrollBox);
-    const list = scrollBox && scrollBox.firstElementChild;
+    const list = getSidebarVirtualListEl(scrollBox);
     if (!scrollBox || !sbParent || !list) return;
 
     /* Guard against hiding native sidebar lists when Unified Recents failed to mount on a live React host */
@@ -15867,9 +15921,15 @@
     return true;
   }
 
+  function isInsideSidebarVirtualList(n) {
+    const el = n && (n.nodeType === 1 ? n : n.parentElement);
+    return Boolean(el && el.closest && el.closest('[data-testid="conversation-list-sidebar"]'));
+  }
+
   const observer = new MutationObserver((mutations) => {
     if (disposed) return;
     let needSync = false;
+    let needSidebarVirtualSync = false;
     let sawChildList = false;
     for (const m of mutations) {
       if (m.type === 'attributes') {
@@ -15884,14 +15944,21 @@
               t.parentElement.querySelectorAll(':scope > .ag-collapse-ghost').forEach((g) => g.remove());
             }
           }
-          if (!isOwnNode(t)) needSync = true;
+          if (!isOwnNode(t)) {
+            if (isInsideSidebarVirtualList(t)) needSidebarVirtualSync = true;
+            else needSync = true;
+          }
         } else if (m.attributeName === 'class') {
           if (!isOwnNode(t) && t.closest && t.closest(CLASS_WATCH_SEL)) needSync = true;
         }
       } else if (m.type === 'childList') {
         if (!isOwnChildListMutation(m)) {
-          needSync = true;
-          sawChildList = true;
+          if (isInsideSidebarVirtualList(m.target)) {
+            needSidebarVirtualSync = true;
+          } else {
+            needSync = true;
+            sawChildList = true;
+          }
         }
       }
     }
@@ -15907,6 +15974,7 @@
       }
     }
     if (needSync) scheduleSync();
+    else if (needSidebarVirtualSync) scheduleSidebarVirtualSync();
   });
 
   let bodyEnhancementsMounted = false;
@@ -16027,7 +16095,7 @@
     window.removeEventListener('resize', hideRecentHoverCard);
     document.removeEventListener('pointerover', onDocProjHoverPointerOver, true);
     document.removeEventListener('mouseover', onDocProjHoverPointerOver, true);
-    document.removeEventListener('scroll', onDocScrollHideRecentHover, true);
+    document.removeEventListener('scroll', onDocScrollHideRecentHover, { capture: true, passive: true });
     window.removeEventListener('focus', onQuotaVisibilityOrFocus);
     document.removeEventListener('visibilitychange', onQuotaVisibilityOrFocus);
     if (autoQuotaRefreshTimer) {
@@ -16108,7 +16176,7 @@
         el.removeAttribute('data-ag-inline-stream');
       });
     restoreInlinePillBoundaries();
-    restoreLegacySidebarCjkNodes();
+    restoreLegacySidebarCjkNodes(true);
     clearSidebarHideNativeProjects();
     clearPinnedSidebarRowTooltips();
     clearProjHoverCardSuppression(true);
