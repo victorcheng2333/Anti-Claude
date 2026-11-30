@@ -553,6 +553,7 @@
           ? window.__ag_host_window_count
           : 1;
     let allowUnloadUntil = 0;
+    let closeIntentUntil = 0;
     let lastHideRpcAt = 0;
 
     window.__ag_host_window_count = hostWindowCount;
@@ -574,6 +575,13 @@
       /* Allow Cmd+R / Cmd+Shift+R / F5 reloads to pass through beforeunload untouched */
       if ((ev.metaKey && !ev.ctrlKey && !ev.altKey && key === 'r') || ev.key === 'F5') {
         allowUnloadUntil = Date.now() + 2000;
+        closeIntentUntil = 0;
+        return;
+      }
+      /* Cmd+W by produced character; non-Latin layouts fall back to the physical W key like AppKit does */
+      const isLatinKey = /^[\x20-\x7e]$/.test(key);
+      if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && (key === 'w' || (!isLatinKey && ev.code === 'KeyW'))) {
+        closeIntentUntil = Date.now() + 1500;
       }
     };
 
@@ -581,12 +589,18 @@
       if (runtimeDisposed || !ENABLED || !hideOnCloseEnabled) return;
       if (window.sshRemote) return;
       if (Date.now() < allowUnloadUntil) return;
+      /*
+       * Only a user close (Cmd+W just pressed) may be turned into a hide. Host-driven reloads and
+       * navigations (e.g. the language server restarting on a new port) must always go through.
+       */
+      if (Date.now() > closeIntentUntil) return;
       if (hostWindowCount > 1) return;
       /* Never trap window close if the daemon RPC bridge is unavailable */
       if (typeof window.__agProjectRpc !== 'function' || typeof window.__agProjectCall !== 'function') return;
 
       ev.preventDefault();
       ev.returnValue = '';
+      closeIntentUntil = 0;
 
       const now = Date.now();
       if (now - lastHideRpcAt >= 300) {

@@ -40,8 +40,9 @@ One-time setup per Mac:
 1. After installing or syncing, open **Settings → UI Enhancements** in Antigravity. At the top under **Window & System**, **Hide to Background on Close** is enabled by default.
 2. Click **Grant Access** right below it—macOS will register the helper and open Privacy & Security settings. Turn on the switch for **AntiClaudeCloseHelper**.
    - If it does not appear automatically in the list, click **Reveal App** next to the button and drag `AntiClaudeCloseHelper.app` into the macOS Accessibility / Device Control list.
-3. It activates automatically within **2 seconds (no restart needed)** and the button updates to **Active**. Closing the last main window (red button or `⌘W`) now hides the app natively for instant reopen from the Dock or Menu Bar, while extra windows, non-standard dialogs, and `⌘Q` continue to behave normally.
-4. **Multiple Macs**: Run `node ~/Developer/Anti-Claude/install.mjs sync-upgrade --force` on each Mac and complete the one-time permission toggle locally (macOS privacy grants are per-machine and do not sync via git).
+3. It activates automatically within **2 seconds (no restart needed)** and the button updates to **Active**. Closing the last main window (red button or `⌘W`) now hides the app natively for instant reopen from the Dock or Menu Bar, while extra windows (including minimized, full-screen, or other-Space windows), non-standard dialogs, and `⌘Q` continue to behave normally. If macOS fails to hide the app, the close falls back to the native behavior instead of being swallowed.
+4. **After a plugin update**: when an update ships a new helper binary, macOS voids the old grant (the toggle in System Settings still looks on but no longer works). The daemon clears that stale entry and re-prompts automatically; Settings shows **Grant Again**—just enable it once more.
+5. **Multiple Macs**: Run `node ~/Developer/Anti-Claude/install.mjs sync-upgrade --force` on each Mac and complete the one-time permission toggle locally (macOS privacy grants are per-machine and do not sync via git).
 
 ## What Changes
 

@@ -285,14 +285,14 @@ export function claimPidFile({
     if (bindExit && !pidCleanupBound && pidFile === PID_FILE) {
       pidCleanupBound = true;
       process.on('exit', () => {
-        stopMacCloseHelper();
+        stopMacCloseHelper({ ownedOnly: true });
         removeOwnPidFile(PID_FILE);
       });
       for (const sig of ['SIGTERM', 'SIGINT']) {
         process.on(sig, () => {
           if (shuttingDown) return;
           shuttingDown = true;
-          stopMacCloseHelper();
+          stopMacCloseHelper({ ownedOnly: true });
           const finish = () => {
             removeOwnPidFile(PID_FILE);
             process.exit(0);
@@ -3814,10 +3814,13 @@ const MAC_CLOSE_HELPER_PREBUILT_BIN = path.join(__dirname, 'bin', 'AntiClaudeClo
 const MAC_CLOSE_HELPER_PREBUILT_HASH = path.join(__dirname, 'bin', 'AntiClaudeCloseHelper.sha256');
 const MAC_CLOSE_HELPER_APP = path.join(STATE_DIR, 'bin', 'AntiClaudeCloseHelper.app');
 const MAC_CLOSE_HELPER_BIN = path.join(MAC_CLOSE_HELPER_APP, 'Contents', 'MacOS', 'AntiClaudeCloseHelper');
-const MAC_CLOSE_HELPER_HASH_FILE = path.join(MAC_CLOSE_HELPER_APP, 'Contents', 'Resources', 'source.sha256');
 const MAC_CLOSE_HELPER_STATUS_FILE = path.join(STATE_DIR, 'close-helper-status.json');
+const MAC_CLOSE_HELPER_WINDOW_COUNT_FILE = path.join(STATE_DIR, 'host-window-count.json');
 const MAC_CLOSE_HELPER_LOG_FILE = path.join(STATE_DIR, 'daemon.log');
 const MAC_CLOSE_HELPER_BUNDLE_ID = 'com.antigravity.anti-claude.close-helper';
+/* The helper rewrites its status file every 1.5s; anything older means it is gone or wedged */
+const MAC_CLOSE_HELPER_HEARTBEAT_MAX_AGE_MS = 10000;
+const MAC_CLOSE_HELPER_PROCESS_RE = /AntiClaudeCloseHelper\.app\/Contents\/MacOS\/AntiClaudeCloseHelper(?:\s|$)/;
 const MAC_LSREGISTER_BIN =
   '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
@@ -3849,12 +3852,18 @@ function buildMacCloseHelperInfoPlist() {
 `;
 }
 
+/*
+ * Build stamp lives NEXT TO the bundle, never inside it: anything written into the bundle after
+ * `codesign` breaks the seal. `buildKey` is the source hash for prebuilt/compiled bundles and
+ * `fallback:<src>:<prebuilt>` when an edited source could not be compiled, so that case is cached too.
+ */
 export function ensureMacCloseHelperBuilt({
   platform = process.platform,
   srcFile = MAC_CLOSE_HELPER_SRC,
   prebuiltBin = MAC_CLOSE_HELPER_PREBUILT_BIN,
   prebuiltHashFile = MAC_CLOSE_HELPER_PREBUILT_HASH,
   appDir = MAC_CLOSE_HELPER_APP,
+  stampFile = path.join(path.dirname(appDir), `${path.basename(appDir, '.app')}.build.json`),
   execFileSyncFn = execFileSync
 } = {}) {
   if (platform !== 'darwin') {
@@ -3864,24 +3873,21 @@ export function ensureMacCloseHelperBuilt({
   const resDir = path.join(appDir, 'Contents', 'Resources');
   const binPath = path.join(macosDir, 'AntiClaudeCloseHelper');
   const plistPath = path.join(appDir, 'Contents', 'Info.plist');
-  const hashFile = path.join(resDir, 'source.sha256');
+  const sha256Of = (p) => {
+    try {
+      return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    } catch {
+      return '';
+    }
+  };
 
-  let srcHash = '';
-  try {
-    const srcBuf = fs.readFileSync(srcFile);
-    srcHash = crypto.createHash('sha256').update(srcBuf).digest('hex');
-  } catch {}
-
-  let prebuiltExists = false;
+  const srcHash = sha256Of(srcFile);
+  const prebuiltExists = Boolean(prebuiltBin && fs.existsSync(prebuiltBin));
+  const prebuiltBinHash = prebuiltExists ? sha256Of(prebuiltBin) : '';
   let prebuiltSrcHash = '';
-  let prebuiltBinHash = '';
   try {
-    if (prebuiltBin && fs.existsSync(prebuiltBin)) {
-      prebuiltExists = true;
-      prebuiltBinHash = crypto.createHash('sha256').update(fs.readFileSync(prebuiltBin)).digest('hex');
-      if (prebuiltHashFile && fs.existsSync(prebuiltHashFile)) {
-        prebuiltSrcHash = fs.readFileSync(prebuiltHashFile, 'utf8').trim();
-      }
+    if (prebuiltExists && prebuiltHashFile && fs.existsSync(prebuiltHashFile)) {
+      prebuiltSrcHash = fs.readFileSync(prebuiltHashFile, 'utf8').trim();
     }
   } catch {}
 
@@ -3890,19 +3896,24 @@ export function ensureMacCloseHelperBuilt({
   if (!targetHash) {
     return { ok: false, rebuilt: false, error: 'source_and_prebuilt_missing', appDir, binPath };
   }
+  const fallbackKey = `fallback:${srcHash}:${prebuiltBinHash}`;
 
-  try {
-    if (
-      fs.existsSync(binPath) &&
-      fs.existsSync(plistPath) &&
-      fs.existsSync(hashFile) &&
-      fs.readFileSync(hashFile, 'utf8').trim() === targetHash
-    ) {
-      return { ok: true, rebuilt: false, mode: 'cached', appDir, binPath, hash: targetHash };
-    }
-  } catch {}
+  const stamp = readJsonOrFallback(stampFile, null);
+  const sealIntact = !fs.existsSync(path.join(resDir, 'source.sha256'));
+  if (
+    sealIntact &&
+    stamp &&
+    (stamp.buildKey === targetHash || (!prebuiltMatchesSource && stamp.buildKey === fallbackKey)) &&
+    fs.existsSync(binPath) &&
+    fs.existsSync(plistPath)
+  ) {
+    return { ok: true, rebuilt: false, mode: 'cached', appDir, binPath, hash: stamp.buildKey, signatureChanged: false };
+  }
 
-  const finalizeBundle = (mode, hashVal) => {
+  /* The signed executable's bytes embed its code directory, so a change here means TCC's cdhash grant is void */
+  const prevSignedHash = fs.existsSync(binPath) ? sha256Of(binPath) : '';
+
+  const finalizeBundle = (mode, buildKey) => {
     try {
       execFileSyncFn('codesign', ['--force', '--sign', '-', appDir], {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -3917,20 +3928,27 @@ export function ensureMacCloseHelperBuilt({
         });
       }
     } catch {}
-    writeAtomicUtf8(hashFile, `${hashVal}\n`);
-    return { ok: true, rebuilt: true, mode, appDir, binPath, hash: hashVal };
+    const signedHash = sha256Of(binPath);
+    writeAtomicUtf8(stampFile, `${JSON.stringify({ buildKey, mode, signedHash, builtAt: Date.now() })}\n`);
+    const signatureChanged = Boolean(prevSignedHash && signedHash && prevSignedHash !== signedHash);
+    return { ok: true, rebuilt: true, mode, appDir, binPath, hash: buildKey, signatureChanged };
+  };
+
+  const installBinary = (from) => {
+    const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.copyFileSync(from, tmpBin);
+    fs.chmodSync(tmpBin, 0o755);
+    fs.renameSync(tmpBin, binPath);
   };
 
   try {
     fs.mkdirSync(macosDir, { recursive: true });
-    fs.mkdirSync(resDir, { recursive: true });
+    /* Legacy builds wrote source.sha256 into the sealed Resources dir after signing */
+    fs.rmSync(resDir, { recursive: true, force: true });
     writeAtomicUtf8(plistPath, buildMacCloseHelperInfoPlist());
 
-    const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
     if (prebuiltMatchesSource) {
-      fs.copyFileSync(prebuiltBin, tmpBin);
-      fs.chmodSync(tmpBin, 0o755);
-      fs.renameSync(tmpBin, binPath);
+      installBinary(prebuiltBin);
       return finalizeBundle('prebuilt', targetHash);
     }
 
@@ -3942,6 +3960,7 @@ export function ensureMacCloseHelperBuilt({
     } catch {}
 
     if (hasClt && srcHash) {
+      const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
       try {
         execFileSyncFn(
           'swiftc',
@@ -3963,10 +3982,8 @@ export function ensureMacCloseHelperBuilt({
     }
 
     if (prebuiltExists) {
-      fs.copyFileSync(prebuiltBin, tmpBin);
-      fs.chmodSync(tmpBin, 0o755);
-      fs.renameSync(tmpBin, binPath);
-      return finalizeBundle('prebuilt_fallback', prebuiltSrcHash || prebuiltBinHash);
+      installBinary(prebuiltBin);
+      return finalizeBundle('prebuilt_fallback', fallbackKey);
     }
 
     return { ok: false, rebuilt: false, error: 'swiftc_unavailable', appDir, binPath };
@@ -3979,7 +3996,8 @@ const macCloseHelperState = {
   lastError: '',
   appPath: MAC_CLOSE_HELPER_APP,
   binPath: MAC_CLOSE_HELPER_BIN,
-  lastLaunchAt: 0
+  lastLaunchAt: 0,
+  reauthRequired: false
 };
 
 function isProcessAlive(pid) {
@@ -3992,27 +4010,47 @@ function isProcessAlive(pid) {
   }
 }
 
-function readLiveMacCloseHelperStatus() {
-  const raw = readJsonOrFallback(MAC_CLOSE_HELPER_STATUS_FILE, null);
+/** PID from the status file, but only if that PID is still really our helper (PIDs get reused). */
+export function resolveMacCloseHelperPid({
+  statusFile = MAC_CLOSE_HELPER_STATUS_FILE,
+  isAliveFn = isProcessAlive,
+  commandReader = readProcessCommandLine
+} = {}) {
+  const raw = readJsonOrFallback(statusFile, null);
+  const pid = Number(raw?.pid) || 0;
+  if (!isAliveFn(pid)) return { pid: 0, raw };
+  return MAC_CLOSE_HELPER_PROCESS_RE.test(String(commandReader(pid) || '')) ? { pid, raw } : { pid: 0, raw };
+}
+
+export function readLiveMacCloseHelperStatus({
+  statusFile = MAC_CLOSE_HELPER_STATUS_FILE,
+  nowFn = Date.now,
+  isAliveFn = isProcessAlive,
+  commandReader = readProcessCommandLine
+} = {}) {
+  const { pid, raw } = resolveMacCloseHelperPid({ statusFile, isAliveFn, commandReader });
   if (!raw || typeof raw !== 'object') {
-    return { running: false, trusted: null, tapActive: false, pid: 0, reason: '' };
+    return { running: false, trusted: null, tapActive: false, pid: 0, parentPid: 0, reason: '' };
   }
-  const pid = Number(raw.pid) || 0;
-  const alive = Boolean(raw.running) && isProcessAlive(pid);
-  if (!alive) {
+  const trusted = typeof raw.trusted === 'boolean' ? raw.trusted : null;
+  const age = nowFn() - (Number(raw.updatedAt) || 0);
+  const fresh = age >= -5000 && age <= MAC_CLOSE_HELPER_HEARTBEAT_MAX_AGE_MS;
+  if (!raw.running || !pid || !fresh) {
     return {
       running: false,
-      trusted: typeof raw.trusted === 'boolean' ? raw.trusted : null,
+      trusted,
       tapActive: false,
       pid: 0,
-      reason: String(raw.reason || '')
+      parentPid: 0,
+      reason: raw.running && pid && !fresh ? 'heartbeat_stale' : String(raw.reason || '')
     };
   }
   return {
     running: true,
-    trusted: typeof raw.trusted === 'boolean' ? raw.trusted : null,
+    trusted,
     tapActive: Boolean(raw.tapActive),
     pid,
+    parentPid: Number(raw.parentPid) || 0,
     reason: String(raw.reason || '')
   };
 }
@@ -4020,7 +4058,10 @@ function readLiveMacCloseHelperStatus() {
 export function getMacCloseHelperStatus() {
   const supported = process.platform === 'darwin';
   const enabled = Boolean(supported && activeConfig.enabled && activeConfig.modules.hideOnClose !== false);
-  const live = supported ? readLiveMacCloseHelperStatus() : { running: false, trusted: null, tapActive: false, pid: 0, reason: '' };
+  const live = supported
+    ? readLiveMacCloseHelperStatus()
+    : { running: false, trusted: null, tapActive: false, pid: 0, parentPid: 0, reason: '' };
+  if (live.running && live.trusted === true) macCloseHelperState.reauthRequired = false;
   return {
     ok: true,
     supported,
@@ -4029,18 +4070,59 @@ export function getMacCloseHelperStatus() {
     trusted: live.trusted,
     tapActive: live.tapActive,
     pid: live.pid,
+    reauthRequired: macCloseHelperState.reauthRequired,
     appPath: macCloseHelperState.appPath,
     binPath: macCloseHelperState.binPath,
-    lastError: live.reason && live.reason !== 'stopped' ? live.reason : macCloseHelperState.lastError || ''
+    lastError:
+      live.reason && live.reason !== 'stopped' && live.reason !== 'heartbeat_stale'
+        ? live.reason
+        : macCloseHelperState.lastError || ''
   };
 }
 
-function stopMacCloseHelper() {
-  const live = readLiveMacCloseHelperStatus();
-  if (live.running && live.pid > 1) {
-    try {
-      process.kill(live.pid, 'SIGTERM');
-    } catch {}
+/**
+ * Stops the helper after verifying the PID still belongs to it.
+ * `ownedOnly` (daemon exit / reload paths) leaves alone a helper that a newer daemon already launched.
+ */
+export function stopMacCloseHelper({
+  ownedOnly = false,
+  ownerPid = process.pid,
+  statusFile = MAC_CLOSE_HELPER_STATUS_FILE,
+  isAliveFn = isProcessAlive,
+  commandReader = readProcessCommandLine,
+  killFn = process.kill
+} = {}) {
+  const { pid, raw } = resolveMacCloseHelperPid({ statusFile, isAliveFn, commandReader });
+  if (!pid) return false;
+  if (ownedOnly && Number(raw?.parentPid) !== ownerPid) return false;
+  try {
+    killFn(pid, 'SIGTERM');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Host page count over CDP, handed to the helper so minimized / other-Space windows count too. */
+function publishHostWindowCountForHelper() {
+  if (process.platform !== 'darwin' || !activeConfig.enabled || activeConfig.modules.hideOnClose === false) return;
+  try {
+    writeAtomicUtf8(
+      MAC_CLOSE_HELPER_WINDOW_COUNT_FILE,
+      `${JSON.stringify({ count: countHostPagesForChannel(null), updatedAt: Date.now() })}\n`
+    );
+  } catch {}
+}
+
+function resetMacCloseHelperAccessibilityGrant() {
+  try {
+    execFileSync('tccutil', ['reset', 'Accessibility', MAC_CLOSE_HELPER_BUNDLE_ID], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -4054,6 +4136,7 @@ function syncMacCloseHelper({ prompt = false } = {}) {
     return getMacCloseHelperStatus();
   }
 
+  const before = readLiveMacCloseHelperStatus();
   const built = ensureMacCloseHelperBuilt();
   if (!built.ok) {
     macCloseHelperState.lastError = built.error || 'build_failed';
@@ -4064,23 +4147,39 @@ function syncMacCloseHelper({ prompt = false } = {}) {
   macCloseHelperState.binPath = built.binPath;
   macCloseHelperState.lastError = '';
 
+  let promptNow = prompt;
+  if (built.signatureChanged) {
+    /*
+     * A new ad-hoc signature voids the old Accessibility grant, yet System Settings keeps showing the
+     * stale toggle as "on". Drop the stale entry so the user can grant again, and re-prompt if they had granted.
+     */
+    stopMacCloseHelper();
+    resetMacCloseHelperAccessibilityGrant();
+    const wasTrusted = before.trusted === true || readJsonOrFallback(MAC_CLOSE_HELPER_STATUS_FILE, null)?.trusted === true;
+    macCloseHelperState.reauthRequired = wasTrusted;
+    if (wasTrusted) promptNow = true;
+    console.log('[Anti-Claude Daemon] macCloseHelper signature changed; Accessibility access must be granted again');
+  }
+
   const live = readLiveMacCloseHelperStatus();
-  if (live.running && !built.rebuilt) {
-    if (!prompt || live.trusted === true) {
+  if (live.running && !built.rebuilt && live.parentPid === process.pid) {
+    if (!promptNow || live.trusted === true) {
       return getMacCloseHelperStatus();
     }
     stopMacCloseHelper();
-  } else if (live.running && built.rebuilt) {
+  } else if (live.running) {
+    /* Rebuilt, or launched by a previous daemon that will tear it down on exit: replace it now */
     stopMacCloseHelper();
   }
 
   const now = Date.now();
-  if (!prompt && now - macCloseHelperState.lastLaunchAt < 3000) {
+  if (!promptNow && now - macCloseHelperState.lastLaunchAt < 3000) {
     return getMacCloseHelperStatus();
   }
   macCloseHelperState.lastLaunchAt = now;
 
   fs.mkdirSync(STATE_DIR, { recursive: true });
+  publishHostWindowCountForHelper();
   const helperArgs = [
     '--parent-pid',
     String(process.pid),
@@ -4088,9 +4187,11 @@ function syncMacCloseHelper({ prompt = false } = {}) {
     MAC_CLOSE_HELPER_STATUS_FILE,
     '--log-file',
     MAC_CLOSE_HELPER_LOG_FILE,
-    ...(prompt ? ['--prompt'] : [])
+    '--window-count-file',
+    MAC_CLOSE_HELPER_WINDOW_COUNT_FILE,
+    ...(promptNow ? ['--prompt'] : [])
   ];
-  const openArgs = prompt
+  const openArgs = promptNow
     ? ['-n', '-a', built.appDir, '--args', ...helperArgs]
     : ['-n', '-g', '-a', built.appDir, '--args', ...helperArgs];
   try {
@@ -4318,6 +4419,7 @@ function countHostPagesForChannel(channel) {
 
 function broadcastHostWindowCount(channel) {
   const count = countHostPagesForChannel(channel);
+  publishHostWindowCountForHelper();
   const expr = `window.__ag_set_host_window_count && window.__ag_set_host_window_count(${count})`;
   for (const [, target] of attachedTargets.entries()) {
     if (
@@ -4894,7 +4996,7 @@ async function sync(opts = {}) {
         selfScriptWatcher = null;
       } else {
         shuttingDown = true;
-        stopMacCloseHelper();
+        stopMacCloseHelper({ ownedOnly: true });
         const supervised = isSupervisedDaemon();
         console.log(
           `[Anti-Claude Daemon] Detected daemon.mjs change on disk; exiting for ${supervised ? 'supervisor' : 'detached'} reload`
@@ -4925,6 +5027,7 @@ async function sync(opts = {}) {
   try {
     const bundleChanged = rebuildBundleIfNeeded();
     if (!readOnly && (bundleChanged || syncTickCount % 6 === 1)) syncMacCloseHelper();
+    if (!readOnly) publishHostWindowCountForHelper();
     if (!readOnly && !activeConfig.enabled) targetThemeModes.clear();
     const shouldHeartbeatCheck = !readOnly && (bundleChanged || syncTickCount % 6 === 1);
 

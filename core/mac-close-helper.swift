@@ -1,5 +1,6 @@
 import Cocoa
 import ApplicationServices
+import Darwin
 import Foundation
 import os
 
@@ -15,6 +16,11 @@ import os
 //    top-left red-button corner (dx: 4..34, dy: 4..38) of an Antigravity window;
 //    99.99% of clicks and all titlebar drags return in ~50ns with zero IPC.
 //    AXUIElementCopyElementAtPosition is called ONLY when that tiny corner is clicked.
+// 5. "Last window" = max(on-screen window count, daemon's CDP host page count). The
+//    daemon count also sees minimized windows and windows on other Spaces / full screen.
+// 6. Every AX call has a short messaging timeout so a hung host can never stall input.
+// 7. A hide is verified; if the host did not actually hide, the swallowed close is
+//    replayed natively (AXPress on the close button / re-posted ⌘W) so it is never lost.
 
 private let targetBundleIds: Set<String> = [
   "com.google.antigravity",
@@ -22,12 +28,34 @@ private let targetBundleIds: Set<String> = [
 ]
 
 private let kVK_ANSI_W: Int64 = 13
+// Marks events the helper re-posts itself so the tap never swallows them twice.
+private let syntheticEventMarker: Int64 = 0x4143_5748
+private let axMessagingTimeout: Float = 0.25
+private let hostWindowCountMaxAge: TimeInterval = 12
 
 struct HelperArgs {
   var promptOnStart = false
   var parentPid: pid_t = 0
   var statusFile: String = ""
   var logFile: String = ""
+  var windowCountFile: String = ""
+}
+
+/// Kernel start time of `pid`, used to detect PID reuse of the parent daemon.
+private func processStartTime(_ pid: pid_t) -> timeval? {
+  guard pid > 1 else { return nil }
+  var info = kinfo_proc()
+  var size = MemoryLayout<kinfo_proc>.stride
+  var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+  guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else {
+    return nil
+  }
+  return info.kp_proc.p_un.__p_starttime
+}
+
+private enum HideFallback {
+  case pressCloseButton(AXUIElement)
+  case replayKey(CGKeyCode)
 }
 
 private func parseArgs() -> HelperArgs {
@@ -47,6 +75,9 @@ private func parseArgs() -> HelperArgs {
     } else if a == "--log-file", i + 1 < argv.count {
       cfg.logFile = argv[i + 1]
       i += 1
+    } else if a == "--window-count-file", i + 1 < argv.count {
+      cfg.windowCountFile = argv[i + 1]
+      i += 1
     }
     i += 1
   }
@@ -65,6 +96,8 @@ struct WindowSnapshot {
   var frontToBackNormalWindows: [(pid: pid_t, bounds: CGRect)] = []
   var antigravityCorners: [WindowCornerEntry] = []
   var standardWindowCountByPid: [pid_t: Int] = [:]
+  // Host page count reported by the daemon over CDP (0 = unknown / stale).
+  var daemonHostWindowCount: Int = 0
   var frontmostPid: pid_t = 0
   var frontmostIsAntigravity: Bool = false
 }
@@ -95,10 +128,14 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
   private var pendingRefreshItem: DispatchWorkItem?
   private var activeAntigravityPids = Set<pid_t>()
   private var currentFrontmostPid: pid_t = 0
+  private var daemonHostWindowCount: Int = 0
+  private let parentStartTime: timeval?
 
   init(cfg: HelperArgs) {
     self.cfg = cfg
+    self.parentStartTime = processStartTime(cfg.parentPid)
     super.init()
+    AXUIElementSetMessagingTimeout(systemWideElement, axMessagingTimeout)
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -163,10 +200,14 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
 
   private func isParentAlive() -> Bool {
     guard cfg.parentPid > 1 else { return true }
-    if kill(cfg.parentPid, 0) == 0 {
-      return true
+    if kill(cfg.parentPid, 0) != 0 && errno != EPERM {
+      return false
     }
-    return errno == EPERM
+    // Same PID but a different start time means the daemon died and the PID was reused.
+    if let expected = parentStartTime, let current = processStartTime(cfg.parentPid) {
+      return current.tv_sec == expected.tv_sec && current.tv_usec == expected.tv_usec
+    }
+    return true
   }
 
   private func shutdownAndExit() {
@@ -182,6 +223,7 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
       return
     }
     syncRunningAppsOnMain()
+    daemonHostWindowCount = readDaemonHostWindowCount()
     ensureEventTapIfTrusted()
     if lastTrusted == true && !activeAntigravityPids.isEmpty {
       scheduleWindowSnapshotRefresh(delay: 0)
@@ -197,6 +239,19 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
     }
     activeAntigravityPids = nextPids
     currentFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+  }
+
+  private func readDaemonHostWindowCount() -> Int {
+    guard !cfg.windowCountFile.isEmpty,
+          let data = FileManager.default.contents(atPath: cfg.windowCountFile),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let count = (obj["count"] as? NSNumber)?.intValue,
+          let updatedAt = (obj["updatedAt"] as? NSNumber)?.doubleValue else {
+      return 0
+    }
+    let ageSec = Date().timeIntervalSince1970 - updatedAt / 1000
+    guard ageSec >= -5 && ageSec <= hostWindowCountMaxAge else { return 0 }
+    return max(0, count)
   }
 
   private func observeWorkspaceApps() {
@@ -221,10 +276,12 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
   private func scheduleWindowSnapshotRefresh(delay: TimeInterval) {
     let pids = activeAntigravityPids
     let frontPid = currentFrontmostPid
+    let daemonCount = daemonHostWindowCount
     pendingRefreshItem?.cancel()
     let item = DispatchWorkItem { [weak self] in
       guard let self = self else { return }
-      let next = self.buildWindowServerSnapshot(antigravityPids: pids, frontPid: frontPid)
+      var next = self.buildWindowServerSnapshot(antigravityPids: pids, frontPid: frontPid)
+      next.daemonHostWindowCount = daemonCount
       self.writeSnapshot(next)
     }
     pendingRefreshItem = item
@@ -406,12 +463,38 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
     tapThread = nil
   }
 
+  /// Windows the host has open: the larger of the on-screen count and the daemon's
+  /// CDP page count (which also includes minimized / other-Space / full-screen windows).
+  private func hostWindowCount(_ snap: WindowSnapshot, pid: pid_t) -> Int {
+    return max(snap.standardWindowCountByPid[pid] ?? 0, snap.daemonHostWindowCount, 1)
+  }
+
+  /// ⌘W by the character the active layout produces (AZERTY ⌘Z sits on the QWERTY W key).
+  /// Non-Latin layouts fall back to the QWERTY key position, like AppKit menu shortcuts do.
+  private func isCommandW(_ event: CGEvent) -> Bool {
+    let relevantMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+    guard event.flags.intersection(relevantMask) == .maskCommand else { return false }
+    var length = 0
+    var chars = [UniChar](repeating: 0, count: 4)
+    event.keyboardGetUnicodeString(maxStringLength: chars.count, actualStringLength: &length, unicodeString: &chars)
+    if length > 0 {
+      let typed = String(utf16CodeUnits: chars, count: min(length, chars.count)).lowercased()
+      if typed == "w" { return true }
+      if typed.unicodeScalars.allSatisfy({ $0.isASCII }) { return false }
+    }
+    return event.getIntegerValueField(.keyboardEventKeycode) == kVK_ANSI_W
+  }
+
   // Runs exclusively on the dedicated .userInteractive event-tap thread.
   private func handleEventOnTapThread(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
       if let tap = eventTap {
         CGEvent.tapEnable(tap: tap, enable: true)
       }
+      return Unmanaged.passUnretained(event)
+    }
+
+    if event.getIntegerValueField(.eventSourceUserData) == syntheticEventMarker {
       return Unmanaged.passUnretained(event)
     }
 
@@ -468,30 +551,23 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
         }
       }
 
-      let winCount = snap.standardWindowCountByPid[candidate.pid] ?? 1
-      if winCount > 1 {
+      if hostWindowCount(snap, pid: candidate.pid) > 1 {
         return Unmanaged.passUnretained(event)
       }
 
       // Confirmed click in the 28x32 red-button corner of the last Antigravity window:
       // perform single targeted AX verification that this exact pixel is AXCloseButton.
-      if verifyExactCloseButton(at: loc, expectedPid: candidate.pid) {
+      if let closeButton = exactCloseButton(at: loc, expectedPid: candidate.pid) {
         swallowMouseUpUntil = now + 1.5
         needPostClickBoundsRefresh = false
-        triggerHide(pid: candidate.pid, trigger: "close_button")
+        triggerHide(pid: candidate.pid, trigger: "close_button", fallback: .pressCloseButton(closeButton))
         return nil
       }
       return Unmanaged.passUnretained(event)
     }
 
     if type == .keyDown {
-      let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-      guard keyCode == kVK_ANSI_W else {
-        return Unmanaged.passUnretained(event)
-      }
-      let flags = event.flags
-      let relevantMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
-      guard flags.intersection(relevantMask) == .maskCommand else {
+      guard isCommandW(event) else {
         return Unmanaged.passUnretained(event)
       }
       let snap = readSnapshot()
@@ -499,9 +575,9 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
         return Unmanaged.passUnretained(event)
       }
       let pid = snap.frontmostPid
-      let winCount = snap.standardWindowCountByPid[pid] ?? 1
-      if winCount <= 1 && verifyFocusedWindowIsStandard(for: pid) {
-        triggerHide(pid: pid, trigger: "cmd_w")
+      if hostWindowCount(snap, pid: pid) <= 1 && verifyFocusedWindowIsStandard(for: pid) {
+        let keyCode = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        triggerHide(pid: pid, trigger: "cmd_w", fallback: .replayKey(keyCode))
         return nil
       }
       return Unmanaged.passUnretained(event)
@@ -510,27 +586,29 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
     return Unmanaged.passUnretained(event)
   }
 
-  private func verifyExactCloseButton(at point: CGPoint, expectedPid: pid_t) -> Bool {
+  private func exactCloseButton(at point: CGPoint, expectedPid: pid_t) -> AXUIElement? {
     var element: AXUIElement?
     let err = AXUIElementCopyElementAtPosition(systemWideElement, Float(point.x), Float(point.y), &element)
     guard err == .success, let el = element else {
-      return false
+      return nil
     }
+    AXUIElementSetMessagingTimeout(el, axMessagingTimeout)
     var elPid: pid_t = 0
     if AXUIElementGetPid(el, &elPid) != .success || elPid != expectedPid {
-      return false
+      return nil
     }
     var subroleRef: CFTypeRef?
     if AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &subroleRef) == .success,
        let subrole = subroleRef as? String,
        subrole == (kAXCloseButtonSubrole as String) {
-      return true
+      return el
     }
-    return false
+    return nil
   }
 
   private func verifyFocusedWindowIsStandard(for pid: pid_t) -> Bool {
     let appEl = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(appEl, axMessagingTimeout)
     var focusedRef: CFTypeRef?
     guard AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
           let winObj = focusedRef,
@@ -538,6 +616,7 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
       return true
     }
     let winEl = winObj as! AXUIElement
+    AXUIElementSetMessagingTimeout(winEl, axMessagingTimeout)
     var subroleRef: CFTypeRef?
     if AXUIElementCopyAttributeValue(winEl, kAXSubroleAttribute as CFString, &subroleRef) == .success,
        let subrole = subroleRef as? String {
@@ -546,7 +625,7 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
     return true
   }
 
-  private func triggerHide(pid: pid_t, trigger: String) {
+  private func triggerHide(pid: pid_t, trigger: String, fallback: HideFallback) {
     let now = ProcessInfo.processInfo.systemUptime
     if now - lastHideAt < 0.2 {
       return
@@ -556,8 +635,42 @@ final class CloseHelperController: NSObject, NSApplicationDelegate {
       guard let app = NSRunningApplication(processIdentifier: pid) else {
         return
       }
-      let hidden = app.hide()
-      self.appendLog("hid Antigravity (pid=\(pid), trigger=\(trigger), hidden=\(hidden))")
+      _ = app.hide()
+      // NSRunningApplication.hide() only *requests* a hide; confirm it really happened.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        if app.isHidden || app.isTerminated {
+          self.appendLog("hid Antigravity (pid=\(pid), trigger=\(trigger), via=hide)")
+          return
+        }
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, axMessagingTimeout)
+        _ = AXUIElementSetAttributeValue(appEl, kAXHiddenAttribute as CFString, kCFBooleanTrue)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+          if app.isHidden || app.isTerminated {
+            self.appendLog("hid Antigravity (pid=\(pid), trigger=\(trigger), via=ax)")
+            return
+          }
+          self.appendLog("hide failed (pid=\(pid), trigger=\(trigger)); replaying native close")
+          self.replayNativeClose(pid: pid, fallback: fallback)
+        }
+      }
+    }
+  }
+
+  /// The original click / keystroke was swallowed; hand it back so the close is never lost.
+  private func replayNativeClose(pid: pid_t, fallback: HideFallback) {
+    switch fallback {
+    case .pressCloseButton(let button):
+      AXUIElementSetMessagingTimeout(button, axMessagingTimeout)
+      _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
+    case .replayKey(let keyCode):
+      let source = CGEventSource(stateID: .hidSystemState)
+      for isDown in [true, false] {
+        guard let ev = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: isDown) else { continue }
+        ev.flags = .maskCommand
+        ev.setIntegerValueField(.eventSourceUserData, value: syntheticEventMarker)
+        ev.postToPid(pid)
+      }
     }
   }
 }

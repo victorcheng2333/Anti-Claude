@@ -9130,6 +9130,18 @@
         btnEl.disabled = false;
       }
       if (revealEl) revealEl.hidden = false;
+    } else if (st.reauthRequired) {
+      if (descEl) {
+        descEl.textContent = L(
+          '插件更新后助手签名已变化，原授权已失效：请在「系统设置 → 隐私与安全性 → 辅助功能」重新勾选 AntiClaudeCloseHelper。',
+          'The helper was updated and its previous grant no longer applies: re-enable AntiClaudeCloseHelper in System Settings › Privacy & Security › Accessibility.'
+        );
+      }
+      if (btnEl) {
+        btnEl.textContent = L('重新授权', 'Grant Again');
+        btnEl.disabled = false;
+      }
+      if (revealEl) revealEl.hidden = false;
     } else {
       if (descEl) {
         descEl.textContent = L(

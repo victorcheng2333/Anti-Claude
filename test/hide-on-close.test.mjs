@@ -169,10 +169,15 @@ test('hideMacAntigravityApp calls osascript on darwin, enforces throttle, and re
   assert.equal(calls, 2);
 });
 
+function pressCmdW(window, { key = 'w', code = 'KeyW' } = {}) {
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key, code, metaKey: true, bubbles: true }));
+}
+
 test('runtime hideOnClose intercepts last macOS window close, allows extra windows, reloads, SSH, and toggle off', () => {
   const { dom, window, rpcCalls } = mountRuntimeInJsdom();
   try {
-    /* Last window -> prevent close and call hideHostWindow RPC */
+    /* Last window + Cmd+W -> prevent close and call hideHostWindow RPC */
+    pressCmdW(window);
     const r1 = fireBeforeUnload(window);
     assert.equal(r1.prevented, true);
     assert.equal(r1.returnValueSet, '');
@@ -181,6 +186,7 @@ test('runtime hideOnClose intercepts last macOS window close, allows extra windo
 
     /* Multiple windows -> allow closing extra window */
     window.__ag_set_host_window_count(2);
+    pressCmdW(window);
     const rMulti = fireBeforeUnload(window);
     assert.equal(rMulti.prevented, false);
     assert.equal(rpcCalls.length, 1);
@@ -188,6 +194,7 @@ test('runtime hideOnClose intercepts last macOS window close, allows extra windo
     /* Back to last window -> toggle off disables interception */
     window.__ag_set_host_window_count(1);
     window.__ag_set_hide_on_close(false);
+    pressCmdW(window);
     const rOff = fireBeforeUnload(window);
     assert.equal(rOff.prevented, false);
 
@@ -201,9 +208,37 @@ test('runtime hideOnClose intercepts last macOS window close, allows extra windo
   }
 });
 
+test('runtime hideOnClose lets host-driven reloads through and reads Cmd+W by keyboard layout', () => {
+  const { dom, window, rpcCalls } = mountRuntimeInJsdom();
+  try {
+    /* No Cmd+W just before: a host navigation (e.g. language server restart) must not be trapped */
+    assert.equal(fireBeforeUnload(window).prevented, false);
+    assert.equal(rpcCalls.length, 0);
+
+    /* AZERTY Cmd+Z lives on the QWERTY W key: not a close */
+    pressCmdW(window, { key: 'z', code: 'KeyW' });
+    assert.equal(fireBeforeUnload(window).prevented, false);
+
+    /* Cmd+Shift+W is not Cmd+W */
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'w', code: 'KeyW', metaKey: true, shiftKey: true }));
+    assert.equal(fireBeforeUnload(window).prevented, false);
+
+    /* Cyrillic layout falls back to the physical W key, like AppKit menu shortcuts */
+    pressCmdW(window, { key: 'ц', code: 'KeyW' });
+    assert.equal(fireBeforeUnload(window).prevented, true);
+
+    /* One intent covers one unload only */
+    assert.equal(fireBeforeUnload(window).prevented, false);
+    assert.equal(rpcCalls.filter((c) => c.action === 'hideHostWindow').length, 1);
+  } finally {
+    dom.window.close();
+  }
+});
+
 test('runtime hideOnClose never traps close on non-macOS, SSH remote windows, or when daemon RPC bridge is absent', () => {
   const winRun = mountRuntimeInJsdom({ platform: 'win32' });
   try {
+    pressCmdW(winRun.window);
     assert.equal(fireBeforeUnload(winRun.window).prevented, false);
   } finally {
     winRun.dom.window.close();
@@ -211,6 +246,7 @@ test('runtime hideOnClose never traps close on non-macOS, SSH remote windows, or
 
   const sshRun = mountRuntimeInJsdom({}, { sshRemote: true });
   try {
+    pressCmdW(sshRun.window);
     assert.equal(fireBeforeUnload(sshRun.window).prevented, false);
   } finally {
     sshRun.dom.window.close();
@@ -218,6 +254,7 @@ test('runtime hideOnClose never traps close on non-macOS, SSH remote windows, or
 
   const noRpcRun = mountRuntimeInJsdom({}, { withRpcBridge: false });
   try {
+    pressCmdW(noRpcRun.window);
     assert.equal(fireBeforeUnload(noRpcRun.window).prevented, false);
   } finally {
     noRpcRun.dom.window.close();
@@ -300,6 +337,128 @@ test('ensureMacCloseHelperBuilt prefers matching prebuilt binary without swiftc,
     assert.equal(third.rebuilt, true);
     assert.equal(third.mode, 'compiled');
     assert.equal(invocations.filter(([b]) => b === 'swiftc').length, 1);
+    /* Different executable bytes => the old Accessibility grant is void */
+    assert.equal(third.signatureChanged, true);
+    assert.equal(first.signatureChanged, false);
+    /* Nothing is written into the sealed bundle after signing */
+    assert.equal(fs.existsSync(path.join(appDir, 'Contents', 'Resources')), false);
+    assert.equal(fs.existsSync(path.join(tmpRoot, 'AntiClaudeCloseHelper.build.json')), true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('ensureMacCloseHelperBuilt caches the prebuilt fallback and migrates legacy in-bundle stamps', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-close-helper-fb-'));
+  try {
+    const srcFile = path.join(tmpRoot, 'helper.swift');
+    const prebuiltBin = path.join(tmpRoot, 'prebuilt-helper');
+    const prebuiltHashFile = path.join(tmpRoot, 'prebuilt-helper.sha256');
+    const appDir = path.join(tmpRoot, 'AntiClaudeCloseHelper.app');
+    fs.writeFileSync(prebuiltBin, 'prebuilt-bytes', 'utf8');
+    fs.writeFileSync(prebuiltHashFile, `${crypto.createHash('sha256').update('// shipped\n').digest('hex')}\n`, 'utf8');
+    fs.writeFileSync(srcFile, '// locally edited, no Xcode CLT\n', 'utf8');
+
+    const calls = [];
+    const noClt = (bin) => {
+      calls.push(bin);
+      if (bin === 'xcode-select' || bin === 'swiftc') throw new Error('no clt');
+    };
+    const opts = { platform: 'darwin', srcFile, prebuiltBin, prebuiltHashFile, appDir, execFileSyncFn: noClt };
+
+    const first = daemon.ensureMacCloseHelperBuilt(opts);
+    assert.equal(first.mode, 'prebuilt_fallback');
+    assert.equal(first.rebuilt, true);
+    const second = daemon.ensureMacCloseHelperBuilt(opts);
+    assert.equal(second.mode, 'cached');
+    assert.equal(second.rebuilt, false);
+    assert.equal(calls.filter((b) => b === 'codesign').length, 1, 'fallback bundle must not be re-signed every sync');
+
+    /* A legacy stamp inside Contents/Resources breaks the seal: rebuild once and drop it */
+    fs.mkdirSync(path.join(appDir, 'Contents', 'Resources'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'Contents', 'Resources', 'source.sha256'), 'legacy\n', 'utf8');
+    const migrated = daemon.ensureMacCloseHelperBuilt(opts);
+    assert.equal(migrated.rebuilt, true);
+    assert.equal(fs.existsSync(path.join(appDir, 'Contents', 'Resources')), false);
+    assert.equal(migrated.signatureChanged, false, 'same executable bytes keep the grant');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('close helper status requires a live heartbeat from a process that really is the helper', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-close-helper-st-'));
+  try {
+    const statusFile = path.join(tmpRoot, 'close-helper-status.json');
+    const now = 1_800_000_000_000;
+    const helperCmd = '/Users/me/.gemini/antigravity/anti-claude/bin/AntiClaudeCloseHelper.app/Contents/MacOS/AntiClaudeCloseHelper --parent-pid 42';
+    const write = (extra) =>
+      fs.writeFileSync(statusFile, JSON.stringify({ running: true, trusted: true, tapActive: true, pid: 777, parentPid: 42, updatedAt: now, ...extra }));
+    const read = (commandReader, nowFn = () => now) =>
+      daemon.readLiveMacCloseHelperStatus({ statusFile, nowFn, isAliveFn: () => true, commandReader });
+
+    write();
+    const healthy = read(() => helperCmd);
+    assert.equal(healthy.running, true);
+    assert.equal(healthy.tapActive, true);
+    assert.equal(healthy.parentPid, 42);
+
+    /* PID reused by an unrelated process: never reported active */
+    const reused = read(() => '/Applications/Safari.app/Contents/MacOS/Safari');
+    assert.equal(reused.running, false);
+    assert.equal(reused.tapActive, false);
+
+    /* Wedged / dead helper with a stale file */
+    const stale = read(() => helperCmd, () => now + 60_000);
+    assert.equal(stale.running, false);
+    assert.equal(stale.reason, 'heartbeat_stale');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('stopMacCloseHelper only signals a verified helper and, on daemon exit, only its own', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-close-helper-stop-'));
+  try {
+    const statusFile = path.join(tmpRoot, 'close-helper-status.json');
+    fs.writeFileSync(statusFile, JSON.stringify({ running: false, pid: 777, parentPid: 42, updatedAt: 1 }));
+    const helperCmd = '/x/AntiClaudeCloseHelper.app/Contents/MacOS/AntiClaudeCloseHelper --parent-pid 42';
+    const kills = [];
+    const base = { statusFile, isAliveFn: () => true, killFn: (pid, sig) => kills.push([pid, sig]) };
+
+    assert.equal(daemon.stopMacCloseHelper({ ...base, commandReader: () => '/usr/bin/vim notes.txt' }), false);
+    assert.equal(daemon.stopMacCloseHelper({ ...base, commandReader: () => helperCmd, ownedOnly: true, ownerPid: 99 }), false);
+    assert.deepEqual(kills, []);
+
+    assert.equal(daemon.stopMacCloseHelper({ ...base, commandReader: () => helperCmd, ownedOnly: true, ownerPid: 42 }), true);
+    assert.equal(daemon.stopMacCloseHelper({ ...base, commandReader: () => helperCmd }), true);
+    assert.deepEqual(kills, [[777, 'SIGTERM'], [777, 'SIGTERM']]);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('installer stopMacCloseHelperProcess never kills a reused PID', async () => {
+  const installer = await import(pathToFileURL(path.join(REPO, 'install.mjs')).href);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-close-helper-inst-'));
+  try {
+    const statusFile = path.join(tmpRoot, 'close-helper-status.json');
+    fs.writeFileSync(statusFile, JSON.stringify({ running: false, pid: 777 }));
+    const kills = [];
+    const killFn = (pid, sig) => {
+      if (sig !== 0) kills.push(pid);
+    };
+    assert.equal(installer.stopMacCloseHelperProcess({ statusFile, killFn, commandReader: () => '/usr/sbin/cupsd' }), false);
+    assert.deepEqual(kills, []);
+    assert.equal(
+      installer.stopMacCloseHelperProcess({
+        statusFile,
+        killFn,
+        commandReader: () => '/h/AntiClaudeCloseHelper.app/Contents/MacOS/AntiClaudeCloseHelper'
+      }),
+      true
+    );
+    assert.deepEqual(kills, [777]);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

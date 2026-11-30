@@ -1584,17 +1584,65 @@ export function buildWinStartupVbs(nodePath, daemonScript, userDir) {
   return `Set sh = CreateObject("WScript.Shell")\r\nsh.Run ${cmdExpr}, 0, False\r\n`;
 }
 
+const MAC_CLOSE_HELPER_BUNDLE_ID = 'com.antigravity.anti-claude.close-helper';
+const MAC_CLOSE_HELPER_APP = path.join(STATE_DIR, 'bin', 'AntiClaudeCloseHelper.app');
+const MAC_CLOSE_HELPER_STATUS_FILE = path.join(STATE_DIR, 'close-helper-status.json');
+const MAC_CLOSE_HELPER_RUNTIME_FILES = [
+  MAC_CLOSE_HELPER_STATUS_FILE,
+  path.join(STATE_DIR, 'host-window-count.json'),
+  path.join(STATE_DIR, 'bin', 'AntiClaudeCloseHelper.build.json')
+];
+const MAC_LSREGISTER_BIN =
+  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+
+/** Stops the close helper only if the recorded PID still is the helper (PIDs get reused after it exits). */
+export function stopMacCloseHelperProcess({
+  statusFile = MAC_CLOSE_HELPER_STATUS_FILE,
+  commandReader = readProcessCommandLineSync,
+  killFn = process.kill
+} = {}) {
+  const pid = Number(readJsonSafe(statusFile, null)?.pid) || 0;
+  if (pid <= 1 || pid === process.pid) return false;
+  try {
+    killFn(pid, 0);
+  } catch {
+    return false;
+  }
+  if (!/AntiClaudeCloseHelper\.app\/Contents\/MacOS\/AntiClaudeCloseHelper(?:\s|$)/.test(String(commandReader(pid) || ''))) return false;
+  try {
+    killFn(pid, 'SIGTERM');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes the helper bundle, its runtime files, its LaunchServices record and its Accessibility entry. */
+function removeMacCloseHelper() {
+  if (process.platform !== 'darwin') return { removed: false };
+  const hadBundle = fs.existsSync(MAC_CLOSE_HELPER_APP);
+  if (hadBundle && fs.existsSync(MAC_LSREGISTER_BIN)) {
+    try {
+      execFileSync(MAC_LSREGISTER_BIN, ['-u', MAC_CLOSE_HELPER_APP], { stdio: 'ignore', timeout: 10000 });
+    } catch {}
+  }
+  fs.rmSync(MAC_CLOSE_HELPER_APP, { recursive: true, force: true });
+  for (const f of MAC_CLOSE_HELPER_RUNTIME_FILES) fs.rmSync(f, { force: true });
+  removeDirIfEmpty(path.join(STATE_DIR, 'bin'));
+  let accessibilityReset = false;
+  if (!NO_LAUNCHD) {
+    try {
+      execFileSync('tccutil', ['reset', 'Accessibility', MAC_CLOSE_HELPER_BUNDLE_ID], { stdio: 'ignore', timeout: 5000 });
+      accessibilityReset = true;
+    } catch {}
+  }
+  return { removed: hadBundle, accessibilityReset };
+}
+
 function disableCoreDaemon() {
   let stopped = false;
   if (process.platform === 'darwin') {
-    const helperStatusFile = path.join(STATE_DIR, 'close-helper-status.json');
-    const helperStatus = readJsonSafe(helperStatusFile, null);
-    const helperPid = Number(helperStatus?.pid) || 0;
-    if (helperPid > 1) {
-      try {
-        process.kill(helperPid, 'SIGTERM');
-      } catch {}
-    }
+    stopMacCloseHelperProcess();
   }
   if (process.platform === 'darwin' && fs.existsSync(DAEMON_PLIST)) {
     if (!NO_LAUNCHD) {
@@ -2346,6 +2394,7 @@ async function cmdUninstall() {
   if (cli.savedLocalEdits.length) warnings.push(`your post-install CLI edits were saved: ${cli.savedLocalEdits.join(', ')}`);
   const ruleRemoved = removeAgentsMdRule();
   const extras = cleanupUninstallExtras(state);
+  const closeHelper = isDesktop ? removeMacCloseHelper() : { removed: false };
 
   /* Remove owned state artifacts while preserving USER_DIR if pre-existing user files were restored into it */
   for (const p of [
@@ -2369,7 +2418,7 @@ async function cmdUninstall() {
   fs.rmSync(LEGACY_V2_STATE_DIR, { recursive: true, force: true });
   fs.rmSync(LEGACY_SYNC_LOG_FILE, { force: true });
 
-  return finalize({ autoUpdateRemoved, daemonStopped, liveTeardown, settings, files, cli, ruleRemoved, extras }, { warnings });
+  return finalize({ autoUpdateRemoved, daemonStopped, liveTeardown, settings, files, cli, ruleRemoved, extras, closeHelper }, { warnings });
 }
 
 async function main(argv) {
