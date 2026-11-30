@@ -5810,6 +5810,15 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-cux-seg-btn[aria-check
   padding: 15px 18px !important;
 }
 
+/* 左上角侧边栏顶栏空白区补齐窗口拖拽能力（保留内部按钮 no-drag） */
+div.absolute.left-0.top-0:has([data-testid="sidebar-toggle"]) {
+  -webkit-app-region: drag;
+}
+
+div.absolute.left-0.top-0:has([data-testid="sidebar-toggle"]) :is(button, a, input, [role="button"]) {
+  -webkit-app-region: no-drag !important;
+}
+
 #ag-claude-projects-view .ag-pd-topbar {
   position: sticky !important;
   top: 0 !important;
@@ -5822,11 +5831,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-cux-seg-btn[aria-check
   border-bottom: 1px solid rgba(31, 30, 29, 0.08) !important;
   background-color: #FFFFFF !important;
   flex-shrink: 0 !important;
-  -webkit-app-region: no-drag !important;
+  -webkit-app-region: drag !important;
   transition: padding-left 140ms ease !important;
 }
 
-#ag-claude-projects-view .ag-pd-topbar * {
+#ag-claude-projects-view .ag-pd-topbar :is(button, a, input, [role="button"]) {
   -webkit-app-region: no-drag !important;
 }
 
