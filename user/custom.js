@@ -299,7 +299,7 @@
     customizations: effectiveModBool('claudeUxCustomizations', true),
     codeFold: effectiveModBool('claudeUxCodeFold', true),
     overviewPanel: effectiveModBool('claudeUxOverviewPanel', true),
-    zhTitleFix: effectiveModBool('claudeUxZhTitleFix', false)
+    zhTitleFix: effectiveModBool('claudeUxZhTitleFix', true)
   };
   const L = (zh, en) => (FEAT.i18n ? zh : en);
 
@@ -8918,8 +8918,8 @@
           'zhTitleFix',
           '中文对话标题自动纠偏',
           'Auto-Fix Chinese Chat Titles',
-          '默认关闭；开启后将中文提问误生成的英文标题通过本机 agy 串行纠正为中文（关闭时仍可随时在侧栏右键单条转换）',
-          'Off by default; when enabled, serially rewrites English titles on Chinese chats via local agy (manual right-click conversion always stays available)'
+          '当中文提问被 Antigravity 误生成英文标题时，通过本机 agy 串行低频纠正为简洁中文标题（保留专业英文词）',
+          'Serially and rate-paced rewrites English titles on Chinese chats into concise Chinese via local agy, preserving technical terms'
         ]
       ]
     },

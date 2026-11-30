@@ -113,9 +113,9 @@ test('buildZhTitlePrompt includes English title and optional Chinese user messag
   assert.match(p, /简体中文标题/);
 });
 
-test('zhTitleFix defaults off and daemon enforces serial rate-paced small batches', () => {
+test('zhTitleFix defaults on while daemon enforces serial rate-paced small batches', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(REPO, 'user', 'config.json'), 'utf8'));
-  assert.equal(cfg.modules.claudeUxZhTitleFix, false, 'auto title-fix defaults to off in user/config.json');
+  assert.equal(cfg.modules.claudeUxZhTitleFix, true, 'auto title-fix defaults to on in user/config.json');
   assert.equal(daemon.MAX_TITLE_FIX_CONCURRENCY, 1, 'daemon runs agy title rewrites serially');
   assert.ok(daemon.TITLE_FIX_MIN_GAP_MS >= 2500, 'daemon enforces minimum cooldown between consecutive agy calls');
   assert.equal(daemon.TITLE_FIX_BATCH_DEFAULT_LIMIT, 15, 'batch scan defaults to small 15-item batch');
