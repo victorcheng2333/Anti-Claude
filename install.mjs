@@ -1586,6 +1586,16 @@ export function buildWinStartupVbs(nodePath, daemonScript, userDir) {
 
 function disableCoreDaemon() {
   let stopped = false;
+  if (process.platform === 'darwin') {
+    const helperStatusFile = path.join(STATE_DIR, 'close-helper-status.json');
+    const helperStatus = readJsonSafe(helperStatusFile, null);
+    const helperPid = Number(helperStatus?.pid) || 0;
+    if (helperPid > 1) {
+      try {
+        process.kill(helperPid, 'SIGTERM');
+      } catch {}
+    }
+  }
   if (process.platform === 'darwin' && fs.existsSync(DAEMON_PLIST)) {
     if (!NO_LAUNCHD) {
       const uid = typeof process.getuid === 'function' ? process.getuid() : 501;

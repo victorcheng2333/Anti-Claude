@@ -9094,6 +9094,7 @@
     if (!row) return;
     const descEl = row.querySelector('[data-ag-cux-close-helper-desc]');
     const btnEl = row.querySelector('[data-ag-cux-close-helper-grant]');
+    const revealEl = row.querySelector('[data-ag-cux-close-helper-reveal]');
     const st = closeHelperStatus;
     if (!st) {
       if (descEl) descEl.textContent = L('正在检测原生红叉拦截助手状态…', 'Checking native macOS close-helper status…');
@@ -9101,6 +9102,7 @@
         btnEl.textContent = L('前往授权', 'Grant Access');
         btnEl.disabled = false;
       }
+      if (revealEl) revealEl.hidden = false;
       return;
     }
     if (st.tapActive && st.trusted) {
@@ -9114,6 +9116,7 @@
         btnEl.textContent = L('已生效', 'Active');
         btnEl.disabled = true;
       }
+      if (revealEl) revealEl.hidden = true;
       stopCloseHelperPoll();
     } else if (st.lastError && !st.running && st.trusted !== false) {
       if (descEl) {
@@ -9126,6 +9129,7 @@
         btnEl.textContent = L('重试授权', 'Retry');
         btnEl.disabled = false;
       }
+      if (revealEl) revealEl.hidden = false;
     } else {
       if (descEl) {
         descEl.textContent = L(
@@ -9137,6 +9141,7 @@
         btnEl.textContent = L('前往授权', 'Grant Access');
         btnEl.disabled = false;
       }
+      if (revealEl) revealEl.hidden = false;
     }
   }
 
@@ -9358,9 +9363,14 @@
                       L('正在检测原生红叉拦截助手状态…', 'Checking native macOS close-helper status…')
                     )}</div>
                   </div>
-                  <button type="button" class="ag-cux-action-btn" data-ag-cux-close-helper-grant>${escapeHtml(
-                    L('前往授权', 'Grant Access')
-                  )}</button>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                    <button type="button" class="ag-cux-action-btn" data-ag-cux-close-helper-reveal>${escapeHtml(
+                      L('在访达中显示', 'Reveal App')
+                    )}</button>
+                    <button type="button" class="ag-cux-action-btn" data-ag-cux-close-helper-grant>${escapeHtml(
+                      L('前往授权', 'Grant Access')
+                    )}</button>
+                  </div>
                 </div>`
                   : ''
               }
@@ -9417,6 +9427,13 @@
           .catch(() => {
             grantCloseHelperBtn.disabled = false;
           });
+      });
+    }
+    const revealCloseHelperBtn = panel.querySelector('[data-ag-cux-close-helper-reveal]');
+    if (revealCloseHelperBtn) {
+      revealCloseHelperBtn.addEventListener('click', () => {
+        if (typeof window.__agProjectCall !== 'function') return;
+        window.__agProjectCall('revealCloseHelperApp', {}, 8000).catch(() => {});
       });
     }
     panel.querySelectorAll('[data-ag-cux-bubble-preset]').forEach((btn) => {

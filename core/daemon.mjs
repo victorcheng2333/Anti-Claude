@@ -3810,12 +3810,16 @@ export function resetMacHideThrottleForTest() {
 }
 
 const MAC_CLOSE_HELPER_SRC = path.join(__dirname, 'mac-close-helper.swift');
+const MAC_CLOSE_HELPER_PREBUILT_BIN = path.join(__dirname, 'bin', 'AntiClaudeCloseHelper');
+const MAC_CLOSE_HELPER_PREBUILT_HASH = path.join(__dirname, 'bin', 'AntiClaudeCloseHelper.sha256');
 const MAC_CLOSE_HELPER_APP = path.join(STATE_DIR, 'bin', 'AntiClaudeCloseHelper.app');
 const MAC_CLOSE_HELPER_BIN = path.join(MAC_CLOSE_HELPER_APP, 'Contents', 'MacOS', 'AntiClaudeCloseHelper');
 const MAC_CLOSE_HELPER_HASH_FILE = path.join(MAC_CLOSE_HELPER_APP, 'Contents', 'Resources', 'source.sha256');
 const MAC_CLOSE_HELPER_STATUS_FILE = path.join(STATE_DIR, 'close-helper-status.json');
 const MAC_CLOSE_HELPER_LOG_FILE = path.join(STATE_DIR, 'daemon.log');
 const MAC_CLOSE_HELPER_BUNDLE_ID = 'com.antigravity.anti-claude.close-helper';
+const MAC_LSREGISTER_BIN =
+  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
 function buildMacCloseHelperInfoPlist() {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -3848,6 +3852,8 @@ function buildMacCloseHelperInfoPlist() {
 export function ensureMacCloseHelperBuilt({
   platform = process.platform,
   srcFile = MAC_CLOSE_HELPER_SRC,
+  prebuiltBin = MAC_CLOSE_HELPER_PREBUILT_BIN,
+  prebuiltHashFile = MAC_CLOSE_HELPER_PREBUILT_HASH,
   appDir = MAC_CLOSE_HELPER_APP,
   execFileSyncFn = execFileSync
 } = {}) {
@@ -3864,8 +3870,25 @@ export function ensureMacCloseHelperBuilt({
   try {
     const srcBuf = fs.readFileSync(srcFile);
     srcHash = crypto.createHash('sha256').update(srcBuf).digest('hex');
-  } catch (err) {
-    return { ok: false, rebuilt: false, error: `source_missing:${err?.message || err}`, appDir, binPath };
+  } catch {}
+
+  let prebuiltExists = false;
+  let prebuiltSrcHash = '';
+  let prebuiltBinHash = '';
+  try {
+    if (prebuiltBin && fs.existsSync(prebuiltBin)) {
+      prebuiltExists = true;
+      prebuiltBinHash = crypto.createHash('sha256').update(fs.readFileSync(prebuiltBin)).digest('hex');
+      if (prebuiltHashFile && fs.existsSync(prebuiltHashFile)) {
+        prebuiltSrcHash = fs.readFileSync(prebuiltHashFile, 'utf8').trim();
+      }
+    }
+  } catch {}
+
+  const prebuiltMatchesSource = prebuiltExists && (!srcHash || (prebuiltSrcHash && prebuiltSrcHash === srcHash));
+  const targetHash = srcHash || prebuiltBinHash;
+  if (!targetHash) {
+    return { ok: false, rebuilt: false, error: 'source_and_prebuilt_missing', appDir, binPath };
   }
 
   try {
@@ -3873,40 +3896,80 @@ export function ensureMacCloseHelperBuilt({
       fs.existsSync(binPath) &&
       fs.existsSync(plistPath) &&
       fs.existsSync(hashFile) &&
-      fs.readFileSync(hashFile, 'utf8').trim() === srcHash
+      fs.readFileSync(hashFile, 'utf8').trim() === targetHash
     ) {
-      return { ok: true, rebuilt: false, appDir, binPath, hash: srcHash };
+      return { ok: true, rebuilt: false, mode: 'cached', appDir, binPath, hash: targetHash };
     }
   } catch {}
 
-  try {
-    fs.mkdirSync(macosDir, { recursive: true });
-    fs.mkdirSync(resDir, { recursive: true });
-    writeAtomicUtf8(plistPath, buildMacCloseHelperInfoPlist());
-    const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
-    try {
-      execFileSyncFn(
-        'swiftc',
-        ['-O', '-framework', 'Cocoa', '-framework', 'ApplicationServices', srcFile, '-o', tmpBin],
-        { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }
-      );
-      fs.chmodSync(tmpBin, 0o755);
-      fs.renameSync(tmpBin, binPath);
-    } catch (err) {
-      try {
-        fs.rmSync(tmpBin, { force: true });
-      } catch {}
-      const detail = err?.stderr ? String(err.stderr).trim() : String(err?.message || err);
-      return { ok: false, rebuilt: false, error: `compile_failed:${detail.slice(0, 260)}`, appDir, binPath };
-    }
+  const finalizeBundle = (mode, hashVal) => {
     try {
       execFileSyncFn('codesign', ['--force', '--sign', '-', appDir], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 15000
       });
     } catch {}
-    writeAtomicUtf8(hashFile, `${srcHash}\n`);
-    return { ok: true, rebuilt: true, appDir, binPath, hash: srcHash };
+    try {
+      if (fs.existsSync(MAC_LSREGISTER_BIN)) {
+        execFileSyncFn(MAC_LSREGISTER_BIN, ['-f', appDir], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 10000
+        });
+      }
+    } catch {}
+    writeAtomicUtf8(hashFile, `${hashVal}\n`);
+    return { ok: true, rebuilt: true, mode, appDir, binPath, hash: hashVal };
+  };
+
+  try {
+    fs.mkdirSync(macosDir, { recursive: true });
+    fs.mkdirSync(resDir, { recursive: true });
+    writeAtomicUtf8(plistPath, buildMacCloseHelperInfoPlist());
+
+    const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
+    if (prebuiltMatchesSource) {
+      fs.copyFileSync(prebuiltBin, tmpBin);
+      fs.chmodSync(tmpBin, 0o755);
+      fs.renameSync(tmpBin, binPath);
+      return finalizeBundle('prebuilt', targetHash);
+    }
+
+    /* Local source differs from prebuilt (or prebuilt absent): only invoke swiftc if Xcode CLT is installed */
+    let hasClt = false;
+    try {
+      execFileSyncFn('xcode-select', ['-p'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 });
+      hasClt = true;
+    } catch {}
+
+    if (hasClt && srcHash) {
+      try {
+        execFileSyncFn(
+          'swiftc',
+          ['-O', '-framework', 'Cocoa', '-framework', 'ApplicationServices', srcFile, '-o', tmpBin],
+          { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }
+        );
+        fs.chmodSync(tmpBin, 0o755);
+        fs.renameSync(tmpBin, binPath);
+        return finalizeBundle('compiled', srcHash);
+      } catch (err) {
+        try {
+          fs.rmSync(tmpBin, { force: true });
+        } catch {}
+        if (!prebuiltExists) {
+          const detail = err?.stderr ? String(err.stderr).trim() : String(err?.message || err);
+          return { ok: false, rebuilt: false, error: `compile_failed:${detail.slice(0, 260)}`, appDir, binPath };
+        }
+      }
+    }
+
+    if (prebuiltExists) {
+      fs.copyFileSync(prebuiltBin, tmpBin);
+      fs.chmodSync(tmpBin, 0o755);
+      fs.renameSync(tmpBin, binPath);
+      return finalizeBundle('prebuilt_fallback', prebuiltSrcHash || prebuiltBinHash);
+    }
+
+    return { ok: false, rebuilt: false, error: 'swiftc_unavailable', appDir, binPath };
   } catch (err) {
     return { ok: false, rebuilt: false, error: String(err?.message || err), appDir, binPath };
   }
@@ -4216,6 +4279,13 @@ async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
     if (action === 'requestCloseHelperPermission') {
       const res = requestMacCloseHelperPermission({ revealApp: Boolean(payload?.revealApp) });
       return { reqId, result: res };
+    }
+    if (action === 'revealCloseHelperApp') {
+      const built = ensureMacCloseHelperBuilt();
+      if (!built.ok || !built.appDir || !fs.existsSync(built.appDir)) {
+        return { reqId, result: { ok: false, error: built.error || 'helper_not_found' } };
+      }
+      return { reqId, result: revealLocalPath(built.appDir) };
     }
     return { reqId, result: { ok: false, error: `unknown_action:${action}` } };
   } catch (err) {

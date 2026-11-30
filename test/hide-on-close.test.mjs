@@ -3,6 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -228,7 +229,7 @@ test('user/config.json enables hideOnClose by default', () => {
   assert.equal(cfg.modules.hideOnClose, true);
 });
 
-test('ensureMacCloseHelperBuilt builds .app bundle once, skips rebuild when hash matches, and rejects non-darwin', () => {
+test('ensureMacCloseHelperBuilt prefers matching prebuilt binary without swiftc, falls back to compile on source edit, and caches by hash', () => {
   const nonMac = daemon.ensureMacCloseHelperBuilt({ platform: 'linux' });
   assert.equal(nonMac.ok, false);
   assert.equal(nonMac.error, 'unsupported_platform');
@@ -236,55 +237,82 @@ test('ensureMacCloseHelperBuilt builds .app bundle once, skips rebuild when hash
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-close-helper-'));
   try {
     const srcFile = path.join(tmpRoot, 'helper.swift');
+    const prebuiltBin = path.join(tmpRoot, 'prebuilt-helper');
+    const prebuiltHashFile = path.join(tmpRoot, 'prebuilt-helper.sha256');
     const appDir = path.join(tmpRoot, 'AntiClaudeCloseHelper.app');
-    fs.writeFileSync(srcFile, '// fake swift source v1\n', 'utf8');
+
+    const srcV1 = '// fake swift source v1\n';
+    fs.writeFileSync(srcFile, srcV1, 'utf8');
+    fs.writeFileSync(prebuiltBin, '#!/bin/sh\necho prebuilt\n', 'utf8');
+    fs.writeFileSync(prebuiltHashFile, `${crypto.createHash('sha256').update(srcV1).digest('hex')}\n`, 'utf8');
 
     const invocations = [];
     const fakeExecSync = (bin, args) => {
       invocations.push([bin, args]);
       if (bin === 'swiftc') {
         const outIdx = args.indexOf('-o');
-        fs.writeFileSync(args[outIdx + 1], '#!/bin/sh\n', 'utf8');
+        fs.writeFileSync(args[outIdx + 1], '#!/bin/sh\necho compiled\n', 'utf8');
       }
     };
 
+    /* First call uses prebuilt binary directly without calling swiftc */
     const first = daemon.ensureMacCloseHelperBuilt({
       platform: 'darwin',
       srcFile,
+      prebuiltBin,
+      prebuiltHashFile,
       appDir,
       execFileSyncFn: fakeExecSync
     });
     assert.equal(first.ok, true);
     assert.equal(first.rebuilt, true);
+    assert.equal(first.mode, 'prebuilt');
     assert.equal(fs.existsSync(first.binPath), true);
     assert.match(fs.readFileSync(path.join(appDir, 'Contents', 'Info.plist'), 'utf8'), /LSUIElement/);
-    assert.equal(invocations.filter(([b]) => b === 'swiftc').length, 1);
+    assert.equal(invocations.filter(([b]) => b === 'swiftc').length, 0);
     assert.equal(invocations.filter(([b]) => b === 'codesign').length, 1);
 
     /* Second call with identical source skips rebuild so macOS TCC permission stays intact */
     const second = daemon.ensureMacCloseHelperBuilt({
       platform: 'darwin',
       srcFile,
+      prebuiltBin,
+      prebuiltHashFile,
       appDir,
       execFileSyncFn: fakeExecSync
     });
     assert.equal(second.ok, true);
     assert.equal(second.rebuilt, false);
-    assert.equal(invocations.filter(([b]) => b === 'swiftc').length, 1);
+    assert.equal(second.mode, 'cached');
+    assert.equal(invocations.filter(([b]) => b === 'codesign').length, 1);
 
-    /* Source change triggers clean rebuild */
+    /* Local source change triggers swiftc compile when Xcode CLT is present */
     fs.writeFileSync(srcFile, '// fake swift source v2\n', 'utf8');
     const third = daemon.ensureMacCloseHelperBuilt({
       platform: 'darwin',
       srcFile,
+      prebuiltBin,
+      prebuiltHashFile,
       appDir,
       execFileSyncFn: fakeExecSync
     });
     assert.equal(third.ok, true);
     assert.equal(third.rebuilt, true);
-    assert.equal(invocations.filter(([b]) => b === 'swiftc').length, 2);
+    assert.equal(third.mode, 'compiled');
+    assert.equal(invocations.filter(([b]) => b === 'swiftc').length, 1);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('repo prebuilt AntiClaudeCloseHelper binary matches core/mac-close-helper.swift SHA-256', () => {
+  const srcPath = path.join(REPO, 'core', 'mac-close-helper.swift');
+  const binPath = path.join(REPO, 'core', 'bin', 'AntiClaudeCloseHelper');
+  const hashPath = path.join(REPO, 'core', 'bin', 'AntiClaudeCloseHelper.sha256');
+  assert.equal(fs.existsSync(binPath), true, 'prebuilt binary must exist in core/bin/');
+  assert.equal(fs.existsSync(hashPath), true, 'prebuilt sha256 stamp must exist in core/bin/');
+  const actualSrcHash = crypto.createHash('sha256').update(fs.readFileSync(srcPath)).digest('hex');
+  const recordedHash = fs.readFileSync(hashPath, 'utf8').trim();
+  assert.equal(recordedHash, actualSrcHash, 'prebuilt helper hash must stay in sync with core/mac-close-helper.swift');
 });
 
