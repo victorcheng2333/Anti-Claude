@@ -6141,6 +6141,9 @@
     }
   }
 
+  const FOLDER_RUNNING_DOTS_HTML =
+    '<span class="ag-folder-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+
   function buildFolderPopoverHtml(meta) {
     const kindLabels = FEAT.i18n
       ? { pending: '待处理', running: '运行中', unread: '未读' }
@@ -6158,7 +6161,7 @@
           it.kind === 'pending'
             ? `<span class="ag-fsp-ico" data-kind="pending">${pendingGlyphSvg(it.subkind)}</span>`
             : it.kind === 'running'
-              ? '<span class="ag-fsp-ico" data-kind="running"><span class="ag-folder-orbit"></span></span>'
+              ? `<span class="ag-fsp-ico" data-kind="running">${FOLDER_RUNNING_DOTS_HTML}</span>`
               : '<span class="ag-fsp-ico" data-kind="unread"><span class="ag-claude-unread-dot"></span></span>';
         const age = formatRelativeAge(it.updatedAt, nowSec);
         const subParts = [];
@@ -6330,7 +6333,7 @@
   function aggregateFolderConversations(convIds, summaries, state, activeId, hasFocus, bindings) {
     const buckets = {
       pending: { kind: 'pending', count: 0, subkind: null },
-      running: { kind: 'running', count: 0, subkind: 'orbit' },
+      running: { kind: 'running', count: 0, subkind: 'dots' },
       unread: { kind: 'unread', count: 0, subkind: 'dot' }
     };
     const items = [];
@@ -6376,7 +6379,7 @@
           b.kind === 'pending'
             ? pendingGlyphSvg(b.subkind)
             : b.kind === 'running'
-              ? '<span class="ag-folder-orbit"></span>'
+              ? FOLDER_RUNNING_DOTS_HTML
               : '<span class="ag-claude-unread-dot"></span>';
         const aria = FEAT.i18n ? `${b.count} 个${kindLabels[b.kind]}` : `${b.count} ${kindLabels[b.kind]}`;
         return `<span class="ag-claude-folder-badge" data-kind="${b.kind}" data-count="${b.count}" aria-label="${escapeHtml(aria)}">${ico}</span>`;

@@ -538,6 +538,7 @@ test('collapsed Projects section header & focus-blur cleanup: aggregates across 
   assert.equal(secBadges[0].getAttribute('data-kind'), 'running');
   assert.equal(secBadges[0].getAttribute('data-count'), '2', 'excludes pinned session and aggregates Alpha + Beta');
   assert.equal(secBadges[0].textContent.trim(), '', 'section badge renders icon-only without digits');
+  assert.equal(secBadges[0].querySelectorAll('.ag-folder-dots > i').length, 4, 'uses native 2x2 four-dot running indicator');
 
   /* Hovering Projects section badge opens popover with project names and direct navigation */
   secBadges[0].dispatchEvent(new h.window.MouseEvent('mouseover', { bubbles: true }));

@@ -3303,13 +3303,13 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-inline-btn[data
   pointer-events: none !important;
 }
 
-/* 外层 Projects 总分组头收起时的 inline 聚合微胶囊（位于标题与常驻操作按钮之间，悬停不隐藏） */
+/* 外层 Projects 总分组头收起时的 inline 聚合图标（位于标题与常驻操作按钮之间，悬停不隐藏） */
 .ag-claude-folder-badges.ag-claude-section-badges {
   position: static !important;
   right: auto !important;
   top: auto !important;
   transform: none !important;
-  margin-right: 6px !important;
+  margin-right: 4px !important;
   flex-shrink: 0 !important;
   opacity: 1 !important;
   pointer-events: auto !important;
@@ -3319,63 +3319,107 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-inline-btn[data
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  width: 18px !important;
-  height: 18px !important;
+  min-width: 16px !important;
+  height: 16px !important;
   padding: 0 !important;
-  border-radius: 999px !important;
+  background: transparent !important;
+  box-shadow: none !important;
   box-sizing: border-box !important;
   flex-shrink: 0 !important;
   font-family: var(--font-sans) !important;
   line-height: 1 !important;
   color: #787774 !important;
-  transition: background-color 120ms ease, box-shadow 120ms ease !important;
-}
-
-.ag-claude-section-badges .ag-claude-folder-badge {
-  width: 17px !important;
-  height: 17px !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-folder-badge {
   color: #9A9994 !important;
 }
 
-html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[data-kind="running"] {
-  background-color: rgba(47, 117, 195, 0.1) !important;
-  box-shadow: inset 0 0 0 1px rgba(47, 117, 195, 0.16) !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-folder-badge[data-kind="running"] {
-  background-color: rgba(94, 158, 255, 0.14) !important;
-  box-shadow: inset 0 0 0 1px rgba(94, 158, 255, 0.24) !important;
-}
-
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[data-kind="pending"] {
-  background-color: rgba(201, 122, 43, 0.12) !important;
-  box-shadow: inset 0 0 0 1px rgba(201, 122, 43, 0.22) !important;
-  color: #B86A1F !important;
+  color: #C97A2B !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-folder-badge[data-kind="pending"] {
-  background-color: rgba(229, 153, 75, 0.16) !important;
-  box-shadow: inset 0 0 0 1px rgba(229, 153, 75, 0.28) !important;
-  color: #E9A45A !important;
-}
-
-html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[data-kind="unread"] {
-  background-color: rgba(47, 117, 195, 0.08) !important;
-  box-shadow: inset 0 0 0 1px rgba(47, 117, 195, 0.14) !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-claude-folder-badge[data-kind="unread"] {
-  background-color: rgba(94, 158, 255, 0.12) !important;
-  box-shadow: inset 0 0 0 1px rgba(94, 158, 255, 0.2) !important;
+  color: #E5994B !important;
 }
 
 .ag-claude-folder-badge svg {
-  width: 11px !important;
-  height: 11px !important;
+  width: 12px !important;
+  height: 12px !important;
   display: block !important;
+}
+
+/* 与原生侧栏运行中状态 100% 一致的 2×2 四点呼吸矩阵（对齐 16×16 槽位与中性灰质感） */
+@keyframes agFolderStateDot {
+  0%, 100% {
+    opacity: 0.2;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+.ag-folder-dots {
+  display: inline-grid !important;
+  place-content: center !important;
+  width: 16px !important;
+  height: 16px !important;
+  grid-template-columns: repeat(2, 4px) !important;
+  gap: 2px !important;
+  flex-shrink: 0 !important;
+  opacity: 0.7 !important;
+  color: var(--foreground, #141413) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-folder-dots {
+  color: var(--foreground, #ECECEA) !important;
+}
+
+.ag-claude-section-badges .ag-folder-dots,
+#ag-folder-status-popover .ag-folder-dots {
+  width: 14px !important;
+  height: 14px !important;
+  grid-template-columns: repeat(2, 3.5px) !important;
+  gap: 2px !important;
+}
+
+.ag-folder-dots > i {
+  display: block !important;
+  width: 4px !important;
+  height: 4px !important;
+  border-radius: 999px !important;
+  background-color: currentColor !important;
+  font-style: normal !important;
+  animation: agFolderStateDot 1.4s ease-in-out infinite !important;
+}
+
+.ag-claude-section-badges .ag-folder-dots > i,
+#ag-folder-status-popover .ag-folder-dots > i {
+  width: 3.5px !important;
+  height: 3.5px !important;
+}
+
+.ag-folder-dots > i:nth-child(1) {
+  animation-delay: 0s !important;
+}
+
+.ag-folder-dots > i:nth-child(2) {
+  animation-delay: -1.05s !important;
+}
+
+.ag-folder-dots > i:nth-child(3) {
+  animation-delay: -0.35s !important;
+}
+
+.ag-folder-dots > i:nth-child(4) {
+  animation-delay: -0.7s !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-folder-dots > i {
+    animation: none !important;
+    opacity: 0.75 !important;
+  }
 }
 
 /* 折叠项目 / Projects 总目录活跃任务悬浮预览卡 (#ag-folder-status-popover) */
