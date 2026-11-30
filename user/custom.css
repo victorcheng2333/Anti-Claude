@@ -5819,6 +5819,18 @@ div.absolute.left-0.top-0:has([data-testid="sidebar-toggle"]) :is(button, a, inp
   -webkit-app-region: no-drag !important;
 }
 
+/* 顶栏 Project / Title 面包屑禁用按钮点击与悬停态，统一改为窗口可拖动标题区 */
+nav ol li [data-testid="breadcrumb-segment"],
+nav ol li [data-testid="breadcrumb-segment"] * {
+  -webkit-app-region: drag !important;
+  pointer-events: none !important;
+  cursor: default !important;
+}
+
+nav ol li [data-testid="breadcrumb-segment"]:hover {
+  background-color: transparent !important;
+}
+
 #ag-claude-projects-view .ag-pd-topbar {
   position: sticky !important;
   top: 0 !important;
