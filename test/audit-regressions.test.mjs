@@ -4393,7 +4393,7 @@ test('[Native Context Menu i18n & Clean Project Cards] localizes macOS native sh
   }
 });
 
-test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache and auto-updates 0.1% quota right after model API calls without manual click', { skip: !JSDOM }, async () => {
+test('[Quota Rate Limiting] defaults to cache-first on mount/focus, skips idle polling, and rate-limits post-call forceRefresh', { skip: !JSDOM }, async () => {
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
   const cid = '11111111-2222-3333-4444-555555555555';
   const future5h = String(Math.floor(Date.now() / 1000) + 2 * 3600);
@@ -4418,7 +4418,7 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
   const { window } = dom;
   const doc = window.document;
 
-  /* Simulate Antigravity LanguageServer: forceRefresh:false returns frozen stale 20%, forceRefresh:true returns live evolving quota */
+  /* Simulate Antigravity LanguageServer: forceRefresh:false returns cached 20%, forceRefresh:true returns live evolving quota */
   let liveRem5h = 0.727; // 27.3% used
   let liveRemWk = 0.888; // 11.2% used
   const callsLog = [];
@@ -4460,11 +4460,18 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
   window.eval(customJsSrc);
 
   try {
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 180));
     const sec = doc.getElementById('ag-claude-ov-sections');
-    assert.ok(callsLog.length >= 1 && callsLog[0] === true, 'initial Overview mount fetches with forceRefresh:true instead of stale false');
-    assert.match(sec.textContent || '', /27\.3% used/, 'displays live 27.3% (0.1% precision) instead of frozen 20%');
-    assert.match(sec.textContent || '', /11\.2% used/);
+    assert.ok(callsLog.length >= 1, 'initial Overview mount loads quota once');
+    assert.equal(callsLog.some(Boolean), false, 'initial Overview mount uses cache-first forceRefresh:false instead of forcing remote calls');
+    assert.match(sec.textContent || '', /20% used/, 'displays cached 20% on initial mount');
+    assert.match(sec.textContent || '', /10% used/);
+
+    /* Window focus with warm cache must not trigger any forced backend call */
+    const afterMountCount = callsLog.length;
+    window.dispatchEvent(new window.Event('focus'));
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(callsLog.length, afterMountCount, 'focus event does not trigger extra quota RPC when cache is populated');
 
     /* Simulate first telemetry snapshot on this conversation */
     const mkStats = (calls) => ({
@@ -4474,19 +4481,23 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
     });
     window.__ag_render_metrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>90 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(10) });
 
-    /* Advance clock cooldown via manual reset simulation: a new model API call finishes and consumes quota */
+    /* A new model API call finishes and consumes quota: debounced event-driven refresh triggers once */
     liveRem5h = 0.716; // 28.4% used
     liveRemWk = 0.88;  // 12% used
     const beforeCalls = callsLog.length;
-    /* Wait briefly then emit incremented stats.calls (10 -> 11) */
     window.__ag_render_metrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>95 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(11) });
 
-    /* Wait past the 4.5s anti-burst floor? Wait: in unit test let's verify timer fires within ~4.6s OR let's check minGapMs! */
-    await new Promise((r) => setTimeout(r, 4700));
-    assert.ok(callsLog.length > beforeCalls, 'incrementing stats.calls automatically triggers background forceRefresh:true');
+    await new Promise((r) => setTimeout(r, 1750));
+    assert.equal(callsLog.length, beforeCalls + 1, 'incrementing stats.calls triggers a single debounced forceRefresh:true');
     assert.equal(callsLog[callsLog.length - 1], true);
-    assert.match(sec.textContent || '', /28\.4% used/, 'Overview quota automatically updates to 28.4% without clicking refresh');
+    assert.match(sec.textContent || '', /28\.4% used/, 'Overview quota updates to 28.4% after real model consumption');
     assert.match(sec.textContent || '', /12% used/, 'exact .0 percentage renders cleanly as 12%');
+
+    /* Rapid consecutive model calls within the 60s cooldown must be coalesced without immediate backend hit */
+    const afterFirstForce = callsLog.length;
+    window.__ag_render_metrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>96 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(12) });
+    await new Promise((r) => setTimeout(r, 1800));
+    assert.equal(callsLog.length, afterFirstForce, 'consecutive model calls within 60s cooldown do not burst forceRefresh RPCs');
 
     window.__agClaudeUxDispose();
   } finally {

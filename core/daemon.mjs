@@ -3271,10 +3271,14 @@ function getSafePluginDocRoots(configDir = path.join(HOME, '.gemini', 'config'))
 
 const HAN_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/u;
 const TITLE_FIX_PLACEHOLDERS = new Set(['new conversation', 'untitled conversation']);
-const MAX_TITLE_FIX_CONCURRENCY = 2;
+export const MAX_TITLE_FIX_CONCURRENCY = 1;
+export const TITLE_FIX_MIN_GAP_MS = 2500;
+export const TITLE_FIX_BATCH_DEFAULT_LIMIT = 15;
+export const TITLE_FIX_BATCH_MAX_LIMIT = 20;
 const titleFixInFlight = new Map();
 const titleFixQueue = [];
 let titleFixActive = 0;
+let lastTitleFixEndedAt = 0;
 
 export function hasHanChars(text) {
   return HAN_CHAR_RE.test(String(text || ''));
@@ -3548,16 +3552,26 @@ function runWithTitleFixQueue(fn) {
   return new Promise((resolve, reject) => {
     const start = () => {
       titleFixActive += 1;
-      Promise.resolve()
-        .then(fn)
-        .then(resolve, reject)
-        .finally(() => {
-          titleFixActive = Math.max(0, titleFixActive - 1);
-          if (titleFixQueue.length > 0) {
-            const next = titleFixQueue.shift();
-            next();
-          }
-        });
+      const elapsed = lastTitleFixEndedAt > 0 ? Date.now() - lastTitleFixEndedAt : TITLE_FIX_MIN_GAP_MS;
+      const waitMs = Math.max(0, TITLE_FIX_MIN_GAP_MS - elapsed);
+      const launch = () =>
+        Promise.resolve()
+          .then(fn)
+          .then(resolve, reject)
+          .finally(() => {
+            lastTitleFixEndedAt = Date.now();
+            titleFixActive = Math.max(0, titleFixActive - 1);
+            if (titleFixQueue.length > 0) {
+              const next = titleFixQueue.shift();
+              next();
+            }
+          });
+      if (waitMs > 0) {
+        const t = setTimeout(launch, waitMs);
+        if (typeof t.unref === 'function') t.unref();
+      } else {
+        launch();
+      }
     };
     if (titleFixActive < MAX_TITLE_FIX_CONCURRENCY) {
       start();
@@ -3647,7 +3661,9 @@ async function handleFixConversationTitleRpc(payload, conversationsDir) {
 
 function handleScanEnglishTitlesRpc(payload, conversationsDir) {
   const limitRaw = Number(payload?.limit);
-  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 60;
+  const limit = Number.isFinite(limitRaw)
+    ? Math.max(1, Math.min(TITLE_FIX_BATCH_MAX_LIMIT, Math.floor(limitRaw)))
+    : TITLE_FIX_BATCH_DEFAULT_LIMIT;
   const agyAvailable = Boolean(resolveAgyBinaryPath());
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   if (!DatabaseSync || !fs.existsSync(sumDbPath)) {

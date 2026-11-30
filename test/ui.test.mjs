@@ -387,9 +387,28 @@ test('sidebar folder status badges & top Recents: aggregates collapsed folders, 
   const badgesB = hdrs[1].parentElement.querySelectorAll('.ag-claude-folder-badge');
   assert.equal(badgesA.length, 2, 'collapsed proj-a renders pending + unread badges');
   assert.equal(badgesA[0].getAttribute('data-kind'), 'pending');
+  assert.equal(badgesA[0].textContent.trim(), '', 'folder badges stay icon-only without digits');
+  assert.equal(badgesA[0].getAttribute('data-count'), '1');
   assert.equal(badgesA[1].getAttribute('data-kind'), 'unread');
-  assert.equal(badgesA[1].textContent.trim(), '1', 'hidden hideFromConversationList sessions do not count as ghost unread');
+  assert.equal(badgesA[1].textContent.trim(), '', 'unread folder badge omits digits');
+  assert.equal(badgesA[1].getAttribute('data-count'), '1', 'hidden hideFromConversationList sessions do not count as ghost unread');
+  assert.equal(hdrs[0].hasAttribute('title'), false, 'omits native title tooltip in favor of interactive folder preview popover');
   assert.equal(badgesB.length, 0, 'expanded proj-b suppresses folder badges');
+
+  /* Hovering collapsed folder opens interactive preview popover; clicking an item navigates directly */
+  hdrs[0].dispatchEvent(new h.window.MouseEvent('mouseover', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 260));
+  const folderPop = h.doc.getElementById('ag-folder-status-popover');
+  assert.ok(folderPop, 'renders interactive folder status popover on collapsed project hover');
+  assert.equal(folderPop.getAttribute('data-open'), 'true');
+  const popItems = folderPop.querySelectorAll('.ag-fsp-item');
+  assert.equal(popItems.length, 2, 'lists pending + unread conversations in collapsed project');
+  assert.equal(popItems[0].getAttribute('data-ag-fsp-conv'), 'conv-pending');
+  popItems[0].dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
+  await settle(h, 40);
+  assert.deepEqual(JSON.parse(JSON.stringify(navigatedTo)), { to: '/c/$cascadeId', params: { cascadeId: 'conv-pending' } });
+  assert.equal(folderPop.getAttribute('data-open'), 'false', 'closes popover after direct navigation');
+  navigatedTo = null;
 
   const recentRows = h.doc.querySelectorAll('#ag-claude-recent-section .ag-recent-row');
   assert.equal(recentRows.length, 3);
@@ -435,7 +454,123 @@ test('sidebar folder status badges & top Recents: aggregates collapsed folders, 
   h.cleanups.forEach((fn) => fn());
   assert.equal(h.doc.documentElement.hasAttribute('lang'), false, 'dispose restores original html lang state');
   assert.equal(h.doc.getElementById('ag-recent-hover-card'), null, 'dispose removes Recents hover card');
+  assert.equal(h.doc.getElementById('ag-folder-status-popover'), null, 'dispose removes folder status popover');
   assert.equal(h.doc.documentElement.hasAttribute('data-ag-hide-proj-hovercard'), false, 'dispose clears Projects hover card suppression');
+  h.close();
+});
+
+test('collapsed Projects section header & focus-blur cleanup: aggregates across all projects, clears on expand, and blurs mouse-clicked project headers', { skip }, async () => {
+  const h = mount(
+    `
+    <div class="sidebar-grand">
+      <div class="sidebar-parent">
+        <div data-testid="conversation-list-sidebar">
+          <div>
+            <div data-testid="section-header" data-section-id="main-section-header" data-title="Projects" data-collapsed="true">
+              <div class="group/section-header flex items-center justify-between">
+                <h2><button type="button" aria-expanded="false"><span>Projects</span></button></h2>
+                <div class="actions"><button type="button" aria-label="Display Options"></button></div>
+              </div>
+            </div>
+            <div data-sidebar-section-drop-id="proj-x">
+              <div class="group/header">
+                <button type="button" data-testid="project-header" data-project-label="Alpha" aria-expanded="false">Alpha</button>
+                <div data-testid="project-header-actions"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `,
+    { modules: { claudeUxRecentSection: false, claudeUxFolderStatus: true } }
+  );
+  let navigatedTo = null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const storeState = {
+    sidebarProjects: {
+      projects: [{ id: 'proj-x', name: 'Alpha' }, { id: 'proj-y', name: 'Beta' }]
+    },
+    trajectorySummaries: {
+      summaries: {
+        'conv-x-run': {
+          annotations: { title: '编译内核模块' },
+          lastModifiedTime: { seconds: nowSec - 20 },
+          trajectoryMetadata: { projectId: 'proj-x' },
+          status: 2
+        },
+        'conv-y-run': {
+          annotations: { title: '跑端到端回归' },
+          lastModifiedTime: { seconds: nowSec - 10 },
+          trajectoryMetadata: { projectId: 'proj-y' },
+          status: 2
+        },
+        'conv-pinned-run': {
+          annotations: { title: '置顶运行任务', pinned: true },
+          lastModifiedTime: { seconds: nowSec - 5 },
+          trajectoryMetadata: { projectId: 'proj-x' },
+          status: 2
+        }
+      }
+    }
+  };
+  const sb = h.doc.querySelector('[data-testid="conversation-list-sidebar"]');
+  sb.firstElementChild.__reactFiber$sb = {
+    memoizedProps: {
+      sidebarStore: { getState: () => storeState, subscribe: () => () => {} },
+      sidebarRouter: {
+        state: { location: { pathname: '/' } },
+        navigate: (arg) => {
+          navigatedTo = arg;
+        }
+      },
+      /* Intentionally omit sidebarGroups to verify summaries fallback aggregation */
+      sidebarGroups: []
+    }
+  };
+  sb.appendChild(h.doc.createElement('span'));
+  await settle(h);
+
+  /* Outer Projects section header aggregates non-pinned running tasks across Alpha & Beta */
+  const secBar = h.doc.querySelector('.group\\/section-header');
+  const secBadges = secBar.querySelectorAll('.ag-claude-section-badges .ag-claude-folder-badge');
+  assert.equal(secBadges.length, 1, 'collapsed Projects section renders running badge');
+  assert.equal(secBadges[0].getAttribute('data-kind'), 'running');
+  assert.equal(secBadges[0].getAttribute('data-count'), '2', 'excludes pinned session and aggregates Alpha + Beta');
+  assert.equal(secBadges[0].textContent.trim(), '', 'section badge renders icon-only without digits');
+
+  /* Hovering Projects section badge opens popover with project names and direct navigation */
+  secBadges[0].dispatchEvent(new h.window.MouseEvent('mouseover', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 170));
+  const pop = h.doc.getElementById('ag-folder-status-popover');
+  assert.ok(pop && pop.getAttribute('data-open') === 'true', 'section badge opens interactive popover');
+  assert.match(pop.textContent || '', /Beta/);
+  assert.match(pop.textContent || '', /Alpha/);
+  pop.querySelector('[data-ag-fsp-conv="conv-y-run"]').click();
+  await settle(h, 40);
+  assert.deepEqual(JSON.parse(JSON.stringify(navigatedTo)), { to: '/c/$cascadeId', params: { cascadeId: 'conv-y-run' } });
+
+  /* Summaries fallback also populates collapsed Alpha folder badge */
+  const alphaBtn = h.doc.querySelector('button[data-testid="project-header"]');
+  const alphaBadges = alphaBtn.parentElement.querySelectorAll('.ag-claude-folder-badge');
+  assert.equal(alphaBadges.length, 1, 'fallback aggregation populates collapsed project folder badge');
+  assert.equal(alphaBadges[0].getAttribute('data-kind'), 'running');
+
+  /* Mouse click blurs sticky focus on project header */
+  alphaBtn.focus();
+  assert.equal(h.doc.activeElement, alphaBtn);
+  alphaBtn.dispatchEvent(new h.window.MouseEvent('click', { bubbles: true, detail: 1 }));
+  await settle(h, 60);
+  assert.notEqual(h.doc.activeElement, alphaBtn, 'mouse click blurs project-header so sticky focus-within never hides badges');
+
+  /* Expanding the last collapsed project & section clears all badges immediately */
+  alphaBtn.setAttribute('aria-expanded', 'true');
+  h.doc.querySelector('[data-testid="section-header"]').setAttribute('data-collapsed', 'false');
+  h.doc.querySelector('[data-testid="section-header"] button').setAttribute('aria-expanded', 'true');
+  await settle(h, 240);
+  assert.equal(h.doc.querySelectorAll('.ag-claude-folder-badges').length, 0, 'expanding all folders removes stale badges');
+
+  h.cleanups.forEach((fn) => fn());
   h.close();
 });
 
@@ -1150,7 +1285,9 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   assert.match(pop.querySelector('.ag-qp-tier').textContent, /Pro/, 'updates tier immediately to Pro on account switch');
   assert.doesNotMatch(pop.querySelector('.ag-qp-tier').textContent, /Ultra/, 'no stale Ultra tier');
   assert.ok(fetchCount >= 2, 'account switch invalidates stale quota cache and refetches');
-  assert.equal(fetchArgs[fetchArgs.length - 1]?.forceRefresh, true, 'passes protobuf { forceRefresh: true } to raw RPC client');
+  const lastFetchArg = fetchArgs[fetchArgs.length - 1];
+  assert.ok(lastFetchArg && typeof lastFetchArg === 'object', 'passes protobuf request object to raw RPC client');
+  assert.equal(lastFetchArg.forceRefresh, false, 'uses cache-first { forceRefresh: false } request to raw RPC client');
   assert.deepEqual(
     [...pop.querySelectorAll('.ag-qp-tab')].map((b) => b.textContent.trim()),
     ['Gemini', 'Claude / GPT', 'Gemini 4 Argon'],

@@ -124,6 +124,35 @@ test('[v2.35 orchestratorExecutors] Executor Level-3 menu renders directly from 
   }
 });
 
+test('[v2.36 orchestratorExecutors default] prefers High effort matching official default when 4 tiers including High & XHigh are present', { skip: skipDom }, async () => {
+  const { dom, window, doc, triggerBtn } = bootDom({
+    orchestratorExecutors: [
+      { label: 'Gemini 4 Neon (Low)', modelId: 'gemini-4-neon-low', value: 1534, disabled: false },
+      { label: 'Gemini 4 Neon (Medium)', modelId: 'gemini-4-neon-medium', value: 1533, disabled: false },
+      { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532, disabled: false },
+      { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1535, disabled: false }
+    ]
+  });
+  try {
+    triggerBtn.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    const mainPop = doc.getElementById('ag-claude-model-popover');
+    const subPop = doc.getElementById('ag-claude-model-subpop');
+    const triPop = doc.getElementById('ag-claude-model-tripop');
+    mainPop.querySelector('[data-ag-cm-subtrigger="more"]').click();
+    const execRow = subPop.querySelector('[data-ag-cm-tritrigger="executor"]');
+    assert.ok(execRow, 'Executor model row rendered');
+    assert.match(execRow.textContent, /Neon · High/, 'official default selects High rather than Extra');
+    assert.equal(execRow.querySelector('.ag-cm-dot'), null, 'official default Neon · High shows no custom blue dot');
+    execRow.click();
+    assert.equal(triPop.querySelector('[data-ag-cm-exec-val="0"]'), null, 'hides Reset to default row when already on official default');
+  } finally {
+    try { window.__agClaudeUxDispose(); } catch {}
+    dom.window.close();
+  }
+});
+
 test('[v2.35 tooltipNote] active-turn tooltipNote is recognized without drift dot and redundant top header/note stay hidden', { skip: skipDom }, async () => {
   const note = 'Applies to /btw and messages sent after this turn';
   const { dom, window, doc, triggerBtn } = bootDom({ tooltipNote: note }, { i18n: true });
