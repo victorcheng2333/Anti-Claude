@@ -3376,7 +3376,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[da
 }
 
 .ag-claude-section-badges .ag-folder-dots,
-#ag-folder-status-popover .ag-folder-dots {
+#ag-folder-status-popover .ag-folder-dots,
+#ag-recents-popover .ag-folder-dots {
   width: 14px !important;
   height: 14px !important;
   grid-template-columns: repeat(2, 3.5px) !important;
@@ -3394,7 +3395,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-claude-folder-badge[da
 }
 
 .ag-claude-section-badges .ag-folder-dots > i,
-#ag-folder-status-popover .ag-folder-dots > i {
+#ag-folder-status-popover .ag-folder-dots > i,
+#ag-recents-popover .ag-folder-dots > i {
   width: 3.5px !important;
   height: 3.5px !important;
 }
@@ -3542,6 +3544,294 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-folder-status-popover 
   align-items: center !important;
   justify-content: center !important;
   flex-shrink: 0 !important;
+}
+
+/* ==========================================================================
+ * Quick Recents Popover (`#ag-recents-popover`) & Projects Header Clock Trigger
+ * - Trigger: minimal clock icon on Projects header (`.ag-recents-hdr-btn`, order:-1 for React safety)
+ * - Hides native Display Options button so Projects header stays a clean 2-icon pair ([Recents] [New Project])
+ * ========================================================================== */
+[data-testid="section-header"] .group\/section-header button[aria-label="Display Options" i],
+[data-testid="section-header"] .group\/section-header button[aria-label="显示选项"],
+[data-testid="section-header"] .group\/section-header button[data-ag-i18n-orig-aria-label="Display Options" i] {
+  display: none !important;
+}
+
+.ag-recents-hdr-btn {
+  order: -1 !important;
+  width: 22px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  cursor: pointer !important;
+  transition: background-color 110ms ease, color 110ms ease !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-recents-hdr-btn {
+  color: #8E8D88 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-recents-hdr-btn:hover,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-recents-hdr-btn[aria-expanded="true"] {
+  background-color: #EFEFED !important;
+  color: #191918 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-recents-hdr-btn {
+  color: #8E8D88 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-recents-hdr-btn:hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-recents-hdr-btn[aria-expanded="true"] {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #ECECEA !important;
+}
+
+#ag-recents-popover {
+  position: fixed !important;
+  z-index: 7150 !important;
+  width: 320px !important;
+  max-width: calc(100vw - 24px) !important;
+  max-height: min(460px, 72vh) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 6px !important;
+  border-radius: 12px !important;
+  font-family: var(--font-sans) !important;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease !important;
+}
+
+#ag-recents-popover[data-open="false"] {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transform: translateX(-4px) scale(0.985) !important;
+}
+
+#ag-recents-popover[data-open="false"][data-placement="centered"] {
+  transform: translateY(-6px) scale(0.985) !important;
+}
+
+#ag-recents-popover[data-open="true"] {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transform: translate(0, 0) scale(1) !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-recents-popover {
+  background-color: #FFFFFF !important;
+  border: 1px solid rgba(0, 0, 0, 0.085) !important;
+  box-shadow: 0 16px 38px -10px rgba(10, 10, 12, 0.13), 0 2px 6px -1px rgba(10, 10, 12, 0.05) !important;
+  color: #141413 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-recents-popover {
+  background-color: #252523 !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow: 0 18px 42px -8px rgba(0, 0, 0, 0.52), 0 2px 6px -1px rgba(0, 0, 0, 0.28) !important;
+  color: #ECECEA !important;
+}
+
+#ag-recents-popover .ag-rp-search {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  padding: 5px 8px 7px !important;
+  margin-bottom: 4px !important;
+  flex-shrink: 0 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-recents-popover .ag-rp-search {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-recents-popover .ag-rp-search {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075) !important;
+}
+
+#ag-recents-popover .ag-rp-search-ico {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  opacity: 0.52 !important;
+}
+
+#ag-recents-popover .ag-rp-input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  color: inherit !important;
+  font-family: var(--font-sans) !important;
+  font-size: var(--ag-ui-font-size, 13px) !important;
+  line-height: 20px !important;
+  padding: 0 !important;
+}
+
+#ag-recents-popover .ag-rp-input::placeholder {
+  color: #8E8D88 !important;
+}
+
+#ag-recents-popover .ag-rp-clear {
+  width: 18px !important;
+  height: 18px !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: #8E8D88 !important;
+  font-size: 14px !important;
+  line-height: 1 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+}
+
+#ag-recents-popover .ag-rp-clear[hidden] {
+  display: none !important;
+}
+
+#ag-recents-popover .ag-rp-esc {
+  font-family: var(--font-sans) !important;
+  font-size: 10px !important;
+  line-height: 14px !important;
+  padding: 1px 4px !important;
+  border-radius: 4px !important;
+  flex-shrink: 0 !important;
+  color: #8E8D88 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-recents-popover .ag-rp-esc {
+  background-color: rgba(0, 0, 0, 0.045) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-recents-popover .ag-rp-esc {
+  background-color: rgba(255, 255, 255, 0.07) !important;
+}
+
+#ag-recents-popover .ag-rp-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1px !important;
+  overflow-y: auto !important;
+  min-height: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+#ag-recents-popover .ag-rp-item {
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 6px 8px !important;
+  border: none !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: inherit !important;
+  text-align: left !important;
+  font-family: var(--font-sans) !important;
+  cursor: pointer !important;
+  transition: background-color 90ms ease !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-recents-popover .ag-rp-item[data-selected="true"] {
+  background-color: #F2F1ED !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-recents-popover .ag-rp-item[data-selected="true"] {
+  background-color: rgba(255, 255, 255, 0.085) !important;
+}
+
+#ag-recents-popover .ag-rp-item[data-current="true"] .ag-rp-title {
+  font-weight: 500 !important;
+}
+
+#ag-recents-popover .ag-rp-ico {
+  width: 14px !important;
+  height: 14px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+#ag-recents-popover .ag-rp-ico[data-kind="pending"] {
+  color: #D97706 !important;
+}
+
+#ag-recents-popover .ag-rp-body {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1px !important;
+}
+
+#ag-recents-popover .ag-rp-title {
+  font-size: var(--ag-ui-font-size, 13px) !important;
+  line-height: 18px !important;
+  font-weight: 400 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+#ag-recents-popover .ag-rp-sub {
+  font-size: 11px !important;
+  line-height: 14px !important;
+  color: #8E8D88 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+#ag-recents-popover .ag-rp-age {
+  flex-shrink: 0 !important;
+  font-size: 11px !important;
+  line-height: 14px !important;
+  font-variant-numeric: tabular-nums !important;
+  color: #8E8D88 !important;
+}
+
+#ag-recents-popover .ag-rp-empty {
+  padding: 20px 10px !important;
+  text-align: center !important;
+  font-size: 12px !important;
+  color: #8E8D88 !important;
+}
+
+#ag-recents-popover .ag-rp-foot {
+  padding: 6px 8px 3px !important;
+  margin-top: 4px !important;
+  font-size: 11px !important;
+  line-height: 15px !important;
+  color: #8E8D88 !important;
+  text-align: center !important;
+  flex-shrink: 0 !important;
+}
+
+#ag-recents-popover .ag-rp-foot[hidden] {
+  display: none !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-recents-popover .ag-rp-foot {
+  border-top: 1px solid rgba(0, 0, 0, 0.06) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-recents-popover .ag-rp-foot {
+  border-top: 1px solid rgba(255, 255, 255, 0.075) !important;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-folder-status-popover .ag-fsp-ico[data-kind="pending"] {

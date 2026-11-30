@@ -708,7 +708,7 @@ test('[Audit #6 & #15 & R2-#4] early pre-body injection mounts full UI once body
       platform: 'darwin',
       enabled: true,
       config: { selectors: { inputBoxId: 'custom.composerBox' } },
-      modules: { i18n: false, metrics: true, customCss: true, customJs: true },
+      modules: { i18n: false, metrics: true, customCss: true, customJs: true, claudeUxProjects: true },
       themeVars: {},
       darkThemeVars: {},
       cssText: '/* base */',
@@ -862,7 +862,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     return Promise.resolve({ ok: true });
   };
 
-  window.ctx = { modules: { i18n: false }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
 
   try {
@@ -1042,7 +1042,7 @@ test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popov
     extraFolders: [],
     scheduledTasks: []
   });
-  window.ctx = { modules: { i18n: false }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
 
   try {
@@ -1188,7 +1188,7 @@ test('[Projects Context Menu & Topbar] right-click / more menu renames & deletes
     extraFolders: [],
     scheduledTasks: []
   });
-  window.ctx = { modules: { i18n: true }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
 
   try {
@@ -1361,7 +1361,7 @@ test('[Project @ Mentions] typing @ in Project Detail opens Browse & Plugins men
     extraFolders: [],
     scheduledTasks: []
   });
-  window.ctx = { modules: { i18n: true }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
 
   try {
@@ -1570,7 +1570,7 @@ test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes
     extraFolders: [],
     scheduledTasks: []
   });
-  window.ctx = { modules: { i18n: true }, onCleanup: () => {} };
+  window.ctx = { modules: { i18n: true, claudeUxProjects: true }, onCleanup: () => {} };
   window.eval(customJsSrc);
 
   try {

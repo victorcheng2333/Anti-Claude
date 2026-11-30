@@ -705,10 +705,10 @@ test('native Settings -> UI Enhancements panel: defaults to English and live-tog
   assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"cjkFontScale":"100"/);
 
   const projectsSwitch = panel.querySelector('[data-ag-cux-switch="claudeUxProjects"]');
-  assert.equal(projectsSwitch.getAttribute('aria-checked'), 'true');
-  projectsSwitch.click();
   assert.equal(projectsSwitch.getAttribute('aria-checked'), 'false');
-  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxProjects":false/);
+  projectsSwitch.click();
+  assert.equal(projectsSwitch.getAttribute('aria-checked'), 'true');
+  assert.match(h.window.localStorage.getItem('ag_claude_ux_modules_v1') || '', /"claudeUxProjects":true/);
 
   const recentSwitch = panel.querySelector('[data-ag-cux-switch="claudeUxRecentSection"]');
   assert.equal(recentSwitch.getAttribute('aria-checked'), 'false');
@@ -1324,7 +1324,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
       <div data-testid="project-header" data-project-label="Quotation">Quotation</div>
     </div>
   `;
-  const h = mount(html, { modules: { claudeUxHideSidebarProjects: true } }); /* unified Recents is opt-in since c74cee4 */
+  const h = mount(html, { modules: { claudeUxProjects: true, claudeUxHideSidebarProjects: true } }); /* unified Recents & Projects nav are opt-in */
   const navigated = [];
   const storeState = {
     userStatus: {
@@ -1646,7 +1646,7 @@ test('unified sidebar Recents: mixes project & standalone chats without 8-item c
       </div>
     </div>
   `;
-  const h = mount(html, { modules: { claudeUxHideSidebarProjects: true } }); /* unified Recents is opt-in since c74cee4 */
+  const h = mount(html, { modules: { claudeUxProjects: true, claudeUxHideSidebarProjects: true } }); /* unified Recents & Projects nav are opt-in */
   const nowSec = Math.floor(Date.now() / 1000);
   const summaries = {};
   for (let i = 1; i <= 10; i++) {
@@ -1998,4 +1998,162 @@ test('subagent chips (.group/agent-ref and inline-pill) use borderless active-bl
   assert.match(css, /\.group\\\/agent-ref/);
   assert.match(css, /button\.inline-pill:is\(:has\(\[data-testid="conversation-pill-icon-subagent"\]\),\s*:has\(svg\.shrink-0\.opacity-70\)\)/);
   assert.match(css, /\[data-testid="agent-status-done"\]/);
+});
+
+test('quick Recents popover: mounts Projects header clock trigger, filters by title/project, navigates via keyboard & shortcut, and cleans up', { skip }, async () => {
+  const h = mount(
+    `
+    <div class="bg-sidebar">
+      <div data-testid="sidebar-navigation-items">
+        <a href="/" data-testid="new-conversation-button">New</a>
+        <button type="button" data-testid="automations-button" class="nav-btn">Automations</button>
+        <a href="/customizations" class="nav-btn">Skills</a>
+      </div>
+      <div class="sidebar-grand">
+        <div class="sidebar-parent">
+          <div data-testid="conversation-list-sidebar">
+            <div>
+              <div data-testid="section-header" data-section-id="main-section-header" data-title="Projects">
+                <div class="group/section-header flex items-center justify-between">
+                  <h2><button type="button" aria-expanded="true"><span>Projects</span></button></h2>
+                  <div class="actions">
+                    <button type="button" data-testid="sidebar-add-project-button">+</button>
+                    <button type="button" aria-label="Display Options">...</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `,
+    { modules: { claudeUxRecentsPopover: true, claudeUxRecentSection: false, claudeUxHideSidebarProjects: false } }
+  );
+
+  let navigatedTo = null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const storeState = {
+    sidebarProjects: {
+      projects: [
+        { id: 'proj-alpha', name: 'Alpha API' },
+        { id: 'proj-beta', name: 'Beta Web' }
+      ]
+    },
+    trajectorySummaries: {
+      summaries: {
+        'conv-latest-read': {
+          annotations: { title: 'Just finished deploy', lastUserViewTime: { seconds: nowSec } },
+          lastModifiedTime: { seconds: nowSec - 15 },
+          trajectoryMetadata: { projectId: 'proj-alpha' },
+          status: 1
+        },
+        'conv-old-unread': {
+          annotations: { title: 'Old unread thread', lastUserViewTime: { seconds: nowSec - 9000 } },
+          lastModifiedTime: { seconds: nowSec - 3600 },
+          trajectoryMetadata: { projectId: 'proj-beta' },
+          status: 1
+        },
+        'conv-running': {
+          annotations: { title: 'Running migration' },
+          lastModifiedTime: { seconds: nowSec - 120 },
+          trajectoryMetadata: { projectId: 'proj-beta' },
+          status: 2
+        },
+        'conv-pending': {
+          annotations: { title: 'Approve database reset' },
+          lastModifiedTime: { seconds: nowSec - 300 },
+          trajectoryMetadata: { projectId: 'proj-alpha' },
+          waitingSteps: [{ metadata: { toolCall: { name: 'run_command' } } }],
+          status: 2
+        },
+        'conv-pinned': {
+          annotations: { title: 'Pinned architecture spec', pinned: true, lastUserViewTime: { seconds: nowSec } },
+          lastModifiedTime: { seconds: nowSec - 600 },
+          trajectoryMetadata: { projectId: 'proj-alpha' },
+          status: 1
+        }
+      }
+    }
+  };
+  const sb = h.doc.querySelector('[data-testid="conversation-list-sidebar"]');
+  sb.firstElementChild.__reactFiber$sb = {
+    memoizedProps: {
+      sidebarStore: { getState: () => storeState, subscribe: () => () => {} },
+      sidebarRouter: {
+        state: { location: { pathname: '/' } },
+        navigate: (arg) => {
+          navigatedTo = arg;
+        }
+      }
+    }
+  };
+  sb.appendChild(h.doc.createElement('span'));
+  await settle(h);
+
+  /* 1. Pure sidebar tree & nav stay minimal; only Projects header clock trigger mounts safely as last child */
+  assert.equal(h.doc.getElementById('ag-claude-recent-section'), null, 'keeps inline sidebar tree clean');
+  assert.equal(h.doc.getElementById('ag-recents-nav-btn'), null, 'does not add extra nav row in top sidebar navigation');
+  const hdrBtn = h.doc.querySelector('.actions > .ag-recents-hdr-btn');
+  assert.ok(hdrBtn, 'mounts Projects header clock trigger');
+  assert.equal(hdrBtn, h.doc.querySelector('.actions').lastElementChild, 'appends header trigger safely at end of React actions container');
+
+  /* Mock visible rect on header trigger so anchored placement works in JSDOM */
+  hdrBtn.getBoundingClientRect = () => ({ left: 180, right: 202, top: 210, bottom: 232, width: 22, height: 22 });
+
+  /* 2. Clicking Projects header trigger opens anchored popover; sorts pending > running > pure chronological */
+  hdrBtn.click();
+  await settle(h, 40);
+  const pop = h.doc.getElementById('ag-recents-popover');
+  assert.ok(pop && pop.getAttribute('data-open') === 'true', 'opens Recents popover on header clock click');
+  assert.equal(pop.getAttribute('data-placement'), 'anchored');
+  assert.equal(hdrBtn.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(
+    Array.from(pop.querySelectorAll('.ag-rp-item')).map((el) => el.getAttribute('data-ag-rp-id')),
+    ['conv-pending', 'conv-running', 'conv-latest-read', 'conv-pinned', 'conv-old-unread'],
+    'prioritizes pending > running, keeps chronological order for idle/unread, and includes pinned chats'
+  );
+
+  /* 3. Clicking same trigger toggles closed, then reopens cleanly */
+  hdrBtn.click();
+  assert.equal(pop.getAttribute('data-open'), 'false');
+  hdrBtn.click();
+  await settle(h, 40);
+  assert.equal(pop.getAttribute('data-open'), 'true');
+
+  /* 4. Live search filters by project name + keyboard ArrowDown/Enter navigates & closes */
+  const input = pop.querySelector('[data-ag-rp-input]');
+  input.value = 'beta';
+  input.dispatchEvent(new h.window.Event('input', { bubbles: true }));
+  assert.deepEqual(
+    Array.from(pop.querySelectorAll('.ag-rp-item')).map((el) => el.getAttribute('data-ag-rp-id')),
+    ['conv-running', 'conv-old-unread'],
+    'filters conversations by owning project name'
+  );
+  input.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  input.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.deepEqual(JSON.parse(JSON.stringify(navigatedTo)), { to: '/c/$cascadeId', params: { cascadeId: 'conv-old-unread' } });
+  assert.equal(pop.getAttribute('data-open'), 'false', 'closes popover after keyboard selection');
+
+  /* 5. Shortcut (Cmd/Ctrl+J) auto-centers when header trigger is scrolled out / hidden */
+  hdrBtn.getBoundingClientRect = () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 });
+  const isMac = /Mac/i.test(h.window.navigator.platform || '');
+  h.doc.dispatchEvent(
+    new h.window.KeyboardEvent('keydown', { key: 'j', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true })
+  );
+  await settle(h, 40);
+  assert.equal(pop.getAttribute('data-open'), 'true', 'opens via Cmd/Ctrl+J shortcut');
+  assert.equal(pop.getAttribute('data-placement'), 'centered', 'auto-centers when header trigger is scrolled out or hidden');
+
+  /* Escape closes */
+  h.doc.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(pop.getAttribute('data-open'), 'false');
+
+  /* 6. Dispose cleans up trigger and popover */
+  h.cleanups.forEach((fn) => fn());
+  assert.equal(h.doc.querySelector('.ag-recents-hdr-btn'), null);
+  assert.equal(h.doc.getElementById('ag-recents-popover'), null);
+  const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  assert.match(css, /button\[aria-label="Display Options" i\][\s\S]*?display:\s*none !important/);
+  h.close();
 });

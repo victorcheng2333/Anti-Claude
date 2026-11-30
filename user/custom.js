@@ -293,8 +293,9 @@
     modelMenu: effectiveModBool('claudeUxModelMenu', true),
     inlineUndo: effectiveModBool('claudeUxInlineUndo', true),
     folderStatus: effectiveModBool('claudeUxFolderStatus', true),
+    recentsPopover: effectiveModBool('claudeUxRecentsPopover', true),
     recentSection: effectiveModBool('claudeUxRecentSection', false),
-    projects: effectiveModBool('claudeUxProjects', true),
+    projects: effectiveModBool('claudeUxProjects', false),
     hideSidebarProjects: effectiveModBool('claudeUxHideSidebarProjects', false),
     customizations: effectiveModBool('claudeUxCustomizations', true),
     codeFold: effectiveModBool('claudeUxCodeFold', true),
@@ -5339,6 +5340,10 @@
     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" class="ag-rhc-ico"><path d="M172.31-180Q142-180 121-201t-21-51.31V-707.69Q100-738 121-759t51.31-21H391.92l80,80H787.69Q818-700 839-679t21,51.31v375.38Q860-222 839-201t-51.31,21H172.31Zm0-60H787.69q5.39,0 8.85-3.46t3.46-8.85V-627.69q0-5.39-3.46-8.85T787.69-640H447.38l-80-80H172.31q-5.39,0-8.85,3.46T160-707.69v455.38q0,5.39 3.46,8.85t8.85,3.46ZM160-240q0,0 0-3.46t0-8.85V-707.69q0-5.39 0-8.85t0-3.46v80q0,0 0,3.46t0,8.85v375.38q0,5.39 0,8.85t0,3.46Z"/></svg>';
   const RECENT_HOVER_CLOCK_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" class="ag-rhc-ico"><path d="M618.92-298.92l42.15-42.15L510-492.16V-680H450v212.15L618.92-298.92ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.21t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-480Zm0,320q133,0 226.5-93.5T800-480T706.5-706.5T480-800T253.5-706.5T160-480t93.5,226.5T480-160Z"/></svg>';
+  const RECENTS_HDR_CLOCK_SVG =
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.4"/></svg>';
+  const RECENTS_SEARCH_SVG =
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.6"/><path d="M10.7 10.7L13.6 13.6"/></svg>';
 
   let sidebarStoreRef = null;
   let sidebarStoreUnsub = null;
@@ -7737,6 +7742,487 @@
     sec.innerHTML = `${headerHtml}${rowsHtml}`;
   }
 
+  /* ---- Quick Recents Popover (Projects Header clock trigger + ⌘J / Ctrl+J) ---- */
+  let recentsPopoverOpen = false;
+  let recentsPopoverAnchorEl = null;
+  let recentsPopoverQuery = '';
+  let recentsPopoverIndex = 0;
+  let recentsPopoverItems = [];
+  let recentsPopoverTotal = 0;
+  let recentsPopoverPrevFocus = null;
+  let recentsPopoverDocBound = false;
+
+  function clearRecentsPopoverTriggers() {
+    const staleNavBtn = document.getElementById('ag-recents-nav-btn');
+    if (staleNavBtn) staleNavBtn.remove();
+    document.querySelectorAll('.ag-recents-hdr-btn').forEach((el) => el.remove());
+  }
+
+  function updateRecentsTriggerActiveVisual() {
+    document.querySelectorAll('.ag-recents-hdr-btn').forEach((btn) => {
+      btn.setAttribute('aria-expanded', recentsPopoverOpen && recentsPopoverAnchorEl === btn ? 'true' : 'false');
+    });
+  }
+
+  function closeRecentsPopover(opts = {}) {
+    const { removeEl = false, restoreFocus = false } = opts;
+    const prevFocus = recentsPopoverPrevFocus;
+    recentsPopoverOpen = false;
+    recentsPopoverAnchorEl = null;
+    recentsPopoverQuery = '';
+    recentsPopoverIndex = 0;
+    recentsPopoverItems = [];
+    recentsPopoverTotal = 0;
+    recentsPopoverPrevFocus = null;
+    const pop = document.getElementById('ag-recents-popover');
+    if (pop) {
+      if (removeEl) pop.remove();
+      else pop.setAttribute('data-open', 'false');
+    }
+    updateRecentsTriggerActiveVisual();
+    if (recentsPopoverDocBound) {
+      document.removeEventListener('mousedown', onRecentsPopoverDocDown, true);
+      window.removeEventListener('resize', onRecentsPopoverResize);
+      recentsPopoverDocBound = false;
+    }
+    if (restoreFocus && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus();
+      } catch {}
+    }
+  }
+
+  function teardownRecentsPopover() {
+    closeRecentsPopover({ removeEl: true, restoreFocus: false });
+    clearRecentsPopoverTriggers();
+  }
+
+  function collectQuickRecentsItems(bindings, state, activeId, hasFocus, rawQuery) {
+    const summaries = (state && state.trajectorySummaries && state.trajectorySummaries.summaries) || {};
+    const q = String(rawQuery || '').trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const all = [];
+    for (const [id, summary] of Object.entries(summaries)) {
+      if (!isSidebarVisibleSummary(id, summary, state)) continue;
+      const status = classifySidebarConversation(id, summary, state, activeId, hasFocus);
+      const rawTitle = (summary.annotations && summary.annotations.title) || summary.summary;
+      const isLiveOrActiveUntitled =
+        !rawTitle &&
+        (id === activeId ||
+          (status && (status.kind === 'running' || status.kind === 'pending')) ||
+          Number(summary.stepCount || 0) > 0);
+      if (!rawTitle && !isLiveOrActiveUntitled) continue;
+      const title = rawTitle ? String(rawTitle) : L('新对话', 'New conversation');
+      const updatedAt = Math.max(protoSeconds(summary.lastModifiedTime), protoSeconds(summary.createdTime));
+      const projInfo = resolveSummaryProjectInfo(summary, bindings && bindings.projectLabels, state);
+      const pinned = isSummaryPinned(id, summary, state);
+      all.push({
+        id,
+        title,
+        project: projInfo.name,
+        projectId: projInfo.id,
+        updatedAt,
+        status,
+        pinned
+      });
+    }
+    const total = all.length;
+    if (!tokens.length) {
+      all.sort((a, b) => {
+        const pa = a.status && a.status.kind === 'pending' ? 2 : a.status && a.status.kind === 'running' ? 1 : 0;
+        const pb = b.status && b.status.kind === 'pending' ? 2 : b.status && b.status.kind === 'running' ? 1 : 0;
+        if (pb !== pa) return pb - pa;
+        return b.updatedAt - a.updatedAt;
+      });
+      return { items: all.slice(0, 12), total };
+    }
+    const matched = [];
+    for (const it of all) {
+      const tLow = it.title.toLowerCase();
+      const pLow = (it.project || '').toLowerCase();
+      const hay = pLow ? `${tLow} ${pLow}` : tLow;
+      let ok = true;
+      for (const tok of tokens) {
+        if (!hay.includes(tok)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      const titleStarts = tLow.startsWith(tokens[0]) ? 2 : tLow.includes(tokens[0]) ? 1 : 0;
+      matched.push({ item: it, score: titleStarts });
+    }
+    matched.sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt);
+    return { items: matched.slice(0, 20).map((m) => m.item), total };
+  }
+
+  function ensureRecentsPopoverEl() {
+    let pop = document.getElementById('ag-recents-popover');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'ag-recents-popover';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', L('最近对话', 'Recents'));
+      pop.setAttribute('data-open', 'false');
+      pop.setAttribute('data-ag-i18n-ignore', '1');
+      pop.innerHTML =
+        `<div class="ag-rp-search">` +
+        `<span class="ag-rp-search-ico">${RECENTS_SEARCH_SVG}</span>` +
+        `<input type="text" class="ag-rp-input" data-ag-rp-input autocomplete="off" spellcheck="false" />` +
+        `<button type="button" class="ag-rp-clear" data-ag-rp-clear aria-label="${escapeHtml(L('清空', 'Clear'))}" hidden>×</button>` +
+        `<kbd class="ag-rp-esc">ESC</kbd>` +
+        `</div>` +
+        `<div class="ag-rp-list" data-ag-rp-list role="listbox"></div>` +
+        `<div class="ag-rp-foot" data-ag-rp-foot hidden></div>`;
+
+      const input = pop.querySelector('[data-ag-rp-input]');
+      if (input) {
+        input.addEventListener('input', () => {
+          recentsPopoverQuery = input.value || '';
+          recentsPopoverIndex = 0;
+          renderRecentsPopoverList();
+        });
+        input.addEventListener('keydown', (ev) => {
+          if (ev.isComposing || ev.keyCode === 229) return;
+          if (ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            if (recentsPopoverItems.length) {
+              recentsPopoverIndex = (recentsPopoverIndex + 1) % recentsPopoverItems.length;
+              syncRecentsPopoverSelection(true);
+            }
+            return;
+          }
+          if (ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            if (recentsPopoverItems.length) {
+              recentsPopoverIndex = (recentsPopoverIndex - 1 + recentsPopoverItems.length) % recentsPopoverItems.length;
+              syncRecentsPopoverSelection(true);
+            }
+            return;
+          }
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            const chosen = recentsPopoverItems[recentsPopoverIndex];
+            if (chosen) selectRecentsPopoverItem(chosen.id);
+            return;
+          }
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeRecentsPopover({ restoreFocus: true });
+          }
+        });
+      }
+
+      pop.addEventListener('click', (ev) => {
+        const clearBtn = ev.target && ev.target.closest && ev.target.closest('[data-ag-rp-clear]');
+        if (clearBtn) {
+          ev.preventDefault();
+          recentsPopoverQuery = '';
+          recentsPopoverIndex = 0;
+          if (input) {
+            input.value = '';
+            input.focus();
+          }
+          renderRecentsPopoverList();
+          return;
+        }
+        const row = ev.target && ev.target.closest && ev.target.closest('[data-ag-rp-id]');
+        if (row) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const cid = row.getAttribute('data-ag-rp-id');
+          if (cid) selectRecentsPopoverItem(cid);
+        }
+      });
+
+      pop.addEventListener('mouseover', (ev) => {
+        const row = ev.target && ev.target.closest && ev.target.closest('[data-ag-rp-idx]');
+        if (!row) return;
+        const idx = Number(row.getAttribute('data-ag-rp-idx'));
+        if (Number.isFinite(idx) && idx !== recentsPopoverIndex) {
+          recentsPopoverIndex = idx;
+          syncRecentsPopoverSelection(false);
+        }
+      });
+
+      if (document.body) document.body.appendChild(pop);
+    }
+    return pop;
+  }
+
+  function syncRecentsPopoverSelection(scrollIntoView) {
+    const pop = document.getElementById('ag-recents-popover');
+    if (!pop) return;
+    const rows = pop.querySelectorAll('[data-ag-rp-idx]');
+    rows.forEach((r, i) => {
+      const sel = i === recentsPopoverIndex;
+      r.setAttribute('data-selected', sel ? 'true' : 'false');
+      r.setAttribute('aria-selected', sel ? 'true' : 'false');
+      if (sel && scrollIntoView && typeof r.scrollIntoView === 'function') {
+        try {
+          r.scrollIntoView({ block: 'nearest' });
+        } catch {}
+      }
+    });
+  }
+
+  function selectRecentsPopoverItem(cid) {
+    if (!cid) return;
+    closeRecentsPopover({ restoreFocus: false });
+    if (projectsViewOpen) closeProjectsView();
+    const bindings = findSidebarBindings();
+    navigateSidebarConversation(cid, bindings);
+    scheduleSidebarSync();
+  }
+
+  function renderRecentsPopoverList() {
+    const pop = document.getElementById('ag-recents-popover');
+    if (!pop || !recentsPopoverOpen) return;
+    const bindings = findSidebarBindings();
+    const store = (bindings && bindings.store) || sidebarStoreRef;
+    const state = store && typeof store.getState === 'function' ? store.getState() : null;
+    const activeId = getActiveCascadeId();
+    const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+    const { items, total } = collectQuickRecentsItems(bindings, state, activeId, hasFocus, recentsPopoverQuery);
+    recentsPopoverItems = items;
+    recentsPopoverTotal = total;
+    if (recentsPopoverIndex >= items.length) {
+      recentsPopoverIndex = Math.max(0, items.length - 1);
+    }
+
+    const input = pop.querySelector('[data-ag-rp-input]');
+    if (input) {
+      const ph = L('搜索对话或项目…', 'Search chats or projects…');
+      if (input.getAttribute('placeholder') !== ph) input.setAttribute('placeholder', ph);
+    }
+    const clearBtn = pop.querySelector('[data-ag-rp-clear]');
+    if (clearBtn) clearBtn.hidden = !recentsPopoverQuery;
+
+    const listEl = pop.querySelector('[data-ag-rp-list]');
+    const footEl = pop.querySelector('[data-ag-rp-foot]');
+    if (!listEl) return;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!items.length) {
+      listEl.innerHTML = `<div class="ag-rp-empty">${escapeHtml(
+        recentsPopoverQuery ? L('没有找到匹配的对话', 'No matching conversations') : L('暂无最近对话', 'No recent conversations')
+      )}</div>`;
+    } else {
+      listEl.innerHTML = items
+        .map((it, idx) => {
+          const isSel = idx === recentsPopoverIndex;
+          const isCur = it.id === activeId;
+          const kind = it.status ? it.status.kind : 'idle';
+          let icoHtml = '';
+          if (kind === 'pending') {
+            icoHtml = `<span class="ag-rp-ico" data-kind="pending">${pendingGlyphSvg(it.status.subkind)}</span>`;
+          } else if (kind === 'running') {
+            icoHtml = `<span class="ag-rp-ico" data-kind="running">${FOLDER_RUNNING_DOTS_HTML}</span>`;
+          } else if (kind === 'unread') {
+            icoHtml = '<span class="ag-rp-ico" data-kind="unread"><span class="ag-claude-unread-dot"></span></span>';
+          }
+          const subParts = [];
+          if (it.project) subParts.push(it.project);
+          if (kind === 'pending') subParts.push(L('待处理', 'Needs input'));
+          else if (kind === 'running') subParts.push(L('运行中', 'Running'));
+          const subHtml = subParts.length ? `<span class="ag-rp-sub">${escapeHtml(subParts.join(' · '))}</span>` : '';
+          const age = formatRelativeAge(it.updatedAt, nowSec);
+          const ageHtml = age ? `<span class="ag-rp-age">${escapeHtml(age)}</span>` : '';
+          return (
+            `<button type="button" class="ag-rp-item" role="option" data-ag-rp-id="${escapeHtml(it.id)}" data-ag-rp-idx="${idx}" data-selected="${isSel ? 'true' : 'false'}" aria-selected="${isSel ? 'true' : 'false'}" data-current="${isCur ? 'true' : 'false'}">` +
+            icoHtml +
+            `<span class="ag-rp-body"><span class="ag-rp-title">${escapeHtml(it.title)}</span>${subHtml}</span>` +
+            ageHtml +
+            `</button>`
+          );
+        })
+        .join('');
+    }
+
+    if (footEl) {
+      if (!recentsPopoverQuery && total > items.length) {
+        footEl.hidden = false;
+        footEl.textContent = FEAT.i18n ? `输入关键词搜索全部 ${total} 条对话` : `Type to search all ${total} conversations`;
+      } else {
+        footEl.hidden = true;
+      }
+    }
+  }
+
+  function isVisibleAnchorRect(el) {
+    if (!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function') return null;
+    const r = el.getBoundingClientRect();
+    if (!r || r.width <= 4 || r.height <= 4 || r.right <= 20) return null;
+    return r;
+  }
+
+  function positionRecentsPopover(pop, anchorEl) {
+    if (!pop) return;
+    const vw = window.innerWidth || 1200;
+    const vh = window.innerHeight || 800;
+    const popW = Math.min(320, Math.max(240, vw - 24));
+    const popH = Math.min(pop.offsetHeight || 340, Math.round(vh * 0.72));
+    const rect = isVisibleAnchorRect(anchorEl);
+    if (rect) {
+      let left = rect.right + 10;
+      if (left + popW > vw - 12) {
+        left = Math.max(12, rect.left - popW - 10);
+      }
+      const top = Math.min(Math.max(12, rect.top - 6), Math.max(12, vh - popH - 12));
+      pop.setAttribute('data-placement', 'anchored');
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    } else {
+      const left = Math.max(12, Math.round((vw - popW) / 2));
+      const top = Math.max(48, Math.round(vh * 0.16));
+      pop.setAttribute('data-placement', 'centered');
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    }
+  }
+
+  function openRecentsPopover(anchorEl) {
+    if (disposed || !FEAT.recentsPopover) return;
+    closeRecentRowMenu();
+    hideRecentHoverCard();
+    hideFolderStatusPopover();
+    const pop = ensureRecentsPopoverEl();
+    if (!pop || !pop.isConnected) return;
+    recentsPopoverPrevFocus = document.activeElement || null;
+    recentsPopoverOpen = true;
+    recentsPopoverAnchorEl = anchorEl && anchorEl.isConnected ? anchorEl : null;
+    recentsPopoverQuery = '';
+    recentsPopoverIndex = 0;
+    const input = pop.querySelector('[data-ag-rp-input]');
+    if (input) input.value = '';
+    pop.setAttribute('aria-label', L('最近对话', 'Recents'));
+    renderRecentsPopoverList();
+    pop.setAttribute('data-open', 'true');
+    positionRecentsPopover(pop, recentsPopoverAnchorEl);
+    updateRecentsTriggerActiveVisual();
+    if (!recentsPopoverDocBound) {
+      document.addEventListener('mousedown', onRecentsPopoverDocDown, true);
+      window.addEventListener('resize', onRecentsPopoverResize);
+      recentsPopoverDocBound = true;
+    }
+    frame(() => {
+      if (!recentsPopoverOpen || disposed) return;
+      positionRecentsPopover(pop, recentsPopoverAnchorEl);
+      if (input && typeof input.focus === 'function') {
+        try {
+          input.focus();
+        } catch {}
+      }
+    });
+  }
+
+  function toggleRecentsPopover(anchorEl) {
+    if (recentsPopoverOpen && (!anchorEl || recentsPopoverAnchorEl === anchorEl)) {
+      closeRecentsPopover({ restoreFocus: true });
+      return;
+    }
+    openRecentsPopover(anchorEl);
+  }
+
+  function onRecentsPopoverDocDown(ev) {
+    if (!recentsPopoverOpen) return;
+    const t = ev && ev.target;
+    if (t && t.closest && t.closest('#ag-recents-popover, .ag-recents-hdr-btn')) return;
+    closeRecentsPopover({ restoreFocus: false });
+  }
+
+  function onRecentsPopoverResize() {
+    if (!recentsPopoverOpen) return;
+    const pop = document.getElementById('ag-recents-popover');
+    if (pop) positionRecentsPopover(pop, recentsPopoverAnchorEl);
+  }
+
+  function onRecentsPopoverGlobalKeyDown(ev) {
+    if (disposed || !FEAT.recentsPopover) return;
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (recentsPopoverOpen && ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeRecentsPopover({ restoreFocus: true });
+      return;
+    }
+    const modMatch = IS_MAC_HOST
+      ? ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey
+      : ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey;
+    if (modMatch && String(ev.key || '').toLowerCase() === 'j') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (recentsPopoverOpen) {
+        closeRecentsPopover({ restoreFocus: true });
+        return;
+      }
+      const hdrBtn = document.querySelector('.ag-recents-hdr-btn');
+      const visibleAnchor = isVisibleAnchorRect(hdrBtn) ? hdrBtn : null;
+      openRecentsPopover(visibleAnchor);
+    }
+  }
+  document.addEventListener('keydown', onRecentsPopoverGlobalKeyDown, true);
+
+  function syncRecentsPopoverTriggers(sidebarEl) {
+    if (disposed || !FEAT.recentsPopover) {
+      teardownRecentsPopover();
+      return;
+    }
+    const staleNavBtn = document.getElementById('ag-recents-nav-btn');
+    if (staleNavBtn) staleNavBtn.remove();
+
+    const labelText = L('最近对话', 'Recents');
+    const kbdText = IS_MAC_HOST ? '⌘J' : 'Ctrl+J';
+    const tipText = `${labelText} (${kbdText})`;
+
+    /* Minimal clock icon on native Projects section header (appended at end + CSS order:-1 for React safety) */
+    const keptHdrBtns = new Set();
+    const sb = sidebarEl || document.querySelector('[data-testid="conversation-list-sidebar"]');
+    if (sb && !FEAT.hideSidebarProjects) {
+      const sectionHeaders = sb.querySelectorAll('[data-testid="section-header"]');
+      for (const secHdr of sectionHeaders) {
+        if (!isProjectsSectionHeader(secHdr)) continue;
+        const bar = secHdr.querySelector('.group\\/section-header') || secHdr.firstElementChild;
+        if (!bar) continue;
+        const nativeActBtn = bar.querySelector('[data-testid="sidebar-add-project-button"], button[aria-label="Display Options"]');
+        const actHost =
+          nativeActBtn && nativeActBtn.parentElement && nativeActBtn.parentElement !== bar && bar.contains(nativeActBtn.parentElement)
+            ? nativeActBtn.parentElement
+            : bar;
+        let hdrBtn = bar.querySelector('.ag-recents-hdr-btn');
+        if (!hdrBtn) {
+          hdrBtn = document.createElement('button');
+          hdrBtn.type = 'button';
+          hdrBtn.className = 'ag-recents-hdr-btn';
+          hdrBtn.setAttribute('data-ag-recents-hdr-btn', '1');
+          hdrBtn.setAttribute('data-ag-i18n-ignore', '1');
+          hdrBtn.setAttribute('aria-haspopup', 'dialog');
+          hdrBtn.setAttribute('aria-expanded', 'false');
+          hdrBtn.innerHTML = RECENTS_HDR_CLOCK_SVG;
+          hdrBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            toggleRecentsPopover(hdrBtn);
+          });
+        }
+        if (hdrBtn.getAttribute('title') !== tipText) {
+          hdrBtn.setAttribute('title', tipText);
+          hdrBtn.setAttribute('aria-label', tipText);
+        }
+        if (hdrBtn.parentElement !== actHost) {
+          actHost.appendChild(hdrBtn);
+        }
+        keptHdrBtns.add(hdrBtn);
+      }
+    }
+    document.querySelectorAll('.ag-recents-hdr-btn').forEach((el) => {
+      if (!keptHdrBtns.has(el)) el.remove();
+    });
+    updateRecentsTriggerActiveVisual();
+    if (recentsPopoverOpen) renderRecentsPopoverList();
+  }
+
   let sidebarVirtualSyncTimer = 0;
   function scheduleSidebarVirtualSync(delayMs = 70) {
     if (disposed) return;
@@ -7750,6 +8236,7 @@
       if (disposed) return;
       const scrollBox = document.querySelector('[data-testid="conversation-list-sidebar"]');
       if (!scrollBox) return;
+      syncRecentsPopoverTriggers(scrollBox);
       if ((FEAT.recentSection || FEAT.hideSidebarProjects) && !document.getElementById('ag-claude-recent-section')) {
         syncSidebarEnhancements();
         return;
@@ -7788,7 +8275,9 @@
     if (disposed) return;
     restoreLegacySidebarCjkNodes();
     const unifiedRecentsOn = Boolean(FEAT.hideSidebarProjects);
-    if (!FEAT.folderStatus && !FEAT.recentSection && !unifiedRecentsOn && !FEAT.zhTitleFix) {
+    const sidebarEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    syncRecentsPopoverTriggers(sidebarEl);
+    if (!FEAT.folderStatus && !FEAT.recentSection && !unifiedRecentsOn && !FEAT.zhTitleFix && !FEAT.recentsPopover) {
       if (sidebarStoreUnsub) {
         sidebarStoreUnsub();
         sidebarStoreUnsub = null;
@@ -7819,6 +8308,7 @@
     const activeId = getActiveCascadeId();
     const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
     syncFolderStatusBadges(bindings, state, activeId, hasFocus);
+    syncRecentsPopoverTriggers(bindings.sidebar);
     syncRecentSection(bindings, state, activeId, hasFocus);
     scheduleZhTitleAutoFix();
   }
@@ -7845,8 +8335,8 @@
     }
     const headerHost = t.closest('[data-ag-folder-has-badge]');
     if (headerHost) {
-      /* Do not open preview while hovering native action buttons (+ / ...) */
-      if (t.closest('[data-testid="project-header-actions"], [data-testid="sidebar-add-project-button"], button[aria-label="Display Options"]')) {
+      /* Do not open preview while hovering native action buttons (+ / ...) or Recents popover trigger */
+      if (t.closest('[data-testid="project-header-actions"], [data-testid="sidebar-add-project-button"], button[aria-label="Display Options"], .ag-recents-hdr-btn')) {
         scheduleHideFolderStatusPopover(140);
         return;
       }
@@ -9035,6 +9525,14 @@
           'Adds a Claude-style Projects nav entry between Automations and Skills to manage local AGENTS.md, context files & scheduled tasks'
         ],
         [
+          'claudeUxRecentsPopover',
+          'recentsPopover',
+          '最近对话快切弹层 (⌘J)',
+          'Quick Recents Popover (⌘J)',
+          '保持原生纯项目树不变，在 Projects 标题栏右侧提供极简时钟入口，支持实时搜索与 ⌘J / Ctrl+J 快捷键秒切',
+          'Keeps the native per-project sidebar untouched while adding a minimal clock trigger on the Projects header with instant search and ⌘J / Ctrl+J quick switch'
+        ],
+        [
           'claudeUxRecentSection',
           'recentSection',
           '侧栏顶部「最近对话」',
@@ -9518,6 +10016,9 @@
     } else if (featKey === 'projects') {
       if (!on) teardownProjectsWorkspace();
       else syncProjectsWorkspace();
+    } else if (featKey === 'recentsPopover') {
+      if (!on) teardownRecentsPopover();
+      else syncRecentsPopoverTriggers();
     } else if (featKey === 'recentSection') {
       recentLastSig = '';
     } else if (featKey === 'hideSidebarProjects') {
@@ -12169,7 +12670,7 @@
     }
     if (
       t.closest(
-        '#ag-claude-projects-nav-btn, #ag-claude-projects-view, #ag-claude-project-modal, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, .agy-dialog, [role="dialog"]'
+        '#ag-claude-projects-nav-btn, #ag-claude-projects-view, #ag-claude-project-modal, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, .ag-recents-hdr-btn, #ag-recents-popover, .agy-dialog, [role="dialog"]'
       )
     ) {
       return;
@@ -12191,6 +12692,7 @@
     if (
       (e.target && e.target.closest && e.target.closest('[data-ag-recent-rename-input]')) ||
       document.getElementById('ag-recent-row-menu') ||
+      recentsPopoverOpen ||
       modelPopoverOpen ||
       quotaPopoverOpen
     ) {
@@ -16564,7 +17066,7 @@
   }
 
   const OWN_SEL =
-    '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, #ag-claude-ctx-ring, #ag-claude-quota-popover, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, .ag-claude-inline-editor, .ag-claude-folder-badges, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, #ag-claude-projects-nav-btn, #ag-claude-projects-view, #ag-claude-project-modal, .ag-code-fold-toggle, .ag-code-fold-bar, #ag-claude-ov-sections';
+    '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, #ag-claude-ctx-ring, #ag-claude-quota-popover, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, .ag-claude-inline-editor, .ag-claude-folder-badges, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, .ag-recents-hdr-btn, #ag-recents-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, #ag-claude-projects-nav-btn, #ag-claude-projects-view, #ag-claude-project-modal, .ag-code-fold-toggle, .ag-code-fold-bar, #ag-claude-ov-sections';
   const CLASS_WATCH_SEL =
     '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';
 
@@ -16760,6 +17262,7 @@
     document.removeEventListener('mouseover', onFolderStatusPointerOver, true);
     document.removeEventListener('click', onFolderStatusClick, true);
     document.removeEventListener('keydown', onFolderStatusKeyDown, true);
+    document.removeEventListener('keydown', onRecentsPopoverGlobalKeyDown, true);
     document.removeEventListener('scroll', onDocScrollHideSideCards, { capture: true, passive: true });
     hideFolderStatusPopover(true);
     folderBadgeMetaByKey.clear();
@@ -16786,6 +17289,7 @@
     }
     closeInlineEdit(false);
     clearAllFolderBadges();
+    teardownRecentsPopover();
     removeRecentSection();
     clearSidebarHideNativeProjects();
     teardownCustomizationsEnhancement();
