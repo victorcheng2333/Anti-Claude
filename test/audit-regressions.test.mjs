@@ -2287,9 +2287,13 @@ test('[v2.34.0 Orchestrator Planners & Thinking Effort] unlocks thinking effort 
       ['setSelected', 1537]
     ]);
 
-    /* 3. Orchestrator · Gemini 4 Neon is promoted to the primary list (bc105d1); More models keeps the remaining
-          dynamic Orchestrator planners incl. Claude Opus 5.5 without legacy duplicates, then non-primary models */
+    /* 3. Gemini 4 Carbon and Orchestrator · Gemini 4 Neon sit in the primary list; More models keeps the remaining
+          dynamic Orchestrator planners incl. Claude Opus 5.5 without legacy duplicates */
     openMenu();
+    assert.ok(
+      mainPop.querySelector('[data-ag-cm-family="Gemini 4 Carbon"]'),
+      'Gemini 4 Carbon sits in the primary list'
+    );
     assert.ok(
       mainPop.querySelector('[data-ag-cm-family="Orchestrator · Gemini 4 Neon"]'),
       'Orchestrator · Gemini 4 Neon sits in the primary list'
@@ -2301,8 +2305,7 @@ test('[v2.34.0 Orchestrator Planners & Thinking Effort] unlocks thinking effort 
     assert.deepEqual(moreLabels, [
       'Orchestrator · Gemini 4 Carbon',
       'Orchestrator · Gemini 4 Argon',
-      'Orchestrator · Claude Opus 5.5',
-      'Gemini 4 Carbon'
+      'Orchestrator · Claude Opus 5.5'
     ]);
 
     /* 4. Selecting Claude Opus 5.5 inherits High effort, calls select(1402), and exposes Low/Medium/High only */
@@ -2332,8 +2335,7 @@ test('[v2.34.0 Orchestrator Planners & Thinking Effort] unlocks thinking effort 
     /* 5. Switching back to a standard (non-Orchestrator) model invokes setSelectedModel only */
     calls.length = 0;
     openMenu();
-    mainPop.querySelector('[data-ag-cm-subtrigger="more"]').click();
-    subPop.querySelector('[data-ag-cm-more-family="Gemini 4 Carbon"]').click();
+    mainPop.querySelector('[data-ag-cm-family="Gemini 4 Carbon"]').click();
     assert.deepEqual(calls, [['setSelected', 1438]]);
   } finally {
     window.close();

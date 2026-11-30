@@ -3298,6 +3298,7 @@
 
     const preferredPickers = [
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bneon\b/i.test(f.baseName)),
+      () => nonOrchFamilies.find((f) => /^gemini\b.*\bcarbon\b/i.test(f.baseName)),
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bhydrogen\b/i.test(f.baseName)),
       () => allOrchFamilies.find((f) => /\bneon\b/i.test(f.baseName)),
       () =>
@@ -3321,8 +3322,8 @@
       const fallback = families
         .filter(isCoreGemini)
         .sort((a, b) => modelCoreRank(a.baseName) - modelCoreRank(b.baseName))
-        .slice(0, 5);
-      const chosen = fallback.length ? fallback : nonOrchFamilies.slice(0, 5);
+        .slice(0, preferredPickers.length);
+      const chosen = fallback.length ? fallback : nonOrchFamilies.slice(0, preferredPickers.length);
       for (const fam of chosen) {
         if (!primarySet.has(fam)) {
           primarySet.add(fam);
@@ -4672,7 +4673,7 @@
       if (t) t.focus();
       return;
     }
-    if (plain && /^[1-5]$/.test(e.key)) {
+    if (plain && /^[1-6]$/.test(e.key)) {
       const inEditable = Boolean(
         active &&
           (active.isContentEditable ||
@@ -9450,8 +9451,8 @@
           'modelMenu',
           '分层模型选择器 (⌘/)',
           'Layered Model Picker (⌘/)',
-          '精简主列表为 5 款主力模型，独立拆分思考强度与更多模型二级菜单',
-          'Compact 5-model primary list with dedicated Thinking effort & More models flyouts'
+          '精简主列表为 6 款主力模型，独立拆分思考强度与更多模型二级菜单',
+          'Compact 6-model primary list with dedicated Thinking effort & More models flyouts'
         ],
         [
           'claudeUxContextRing',
