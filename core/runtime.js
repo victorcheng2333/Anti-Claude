@@ -123,6 +123,7 @@
       i18n: false,
       metrics: true,
       zoomShortcuts: true,
+      hideOnClose: true,
       customCss: true,
       customJs: true
     },
@@ -207,6 +208,21 @@
     } catch {}
     window.__ag_zoom_keydown_fn = null;
   }
+  if (window.__ag_hide_on_close_beforeunload_fn) {
+    try {
+      window.removeEventListener('beforeunload', window.__ag_hide_on_close_beforeunload_fn);
+    } catch {}
+    window.__ag_hide_on_close_beforeunload_fn = null;
+  }
+  if (window.__ag_hide_on_close_keydown_fn) {
+    try {
+      window.removeEventListener('keydown', window.__ag_hide_on_close_keydown_fn, true);
+    } catch {}
+    window.__ag_hide_on_close_keydown_fn = null;
+  }
+  window.__ag_set_host_window_count = null;
+  window.__ag_set_hide_on_close = null;
+  window.__ag_allow_next_unload = null;
   window.__ag_check_route_fn = null;
   window.__ag_render_metrics = null;
   window.__ag_ensure_metrics_pill_fn = null;
@@ -525,6 +541,72 @@
     };
     window.__ag_zoom_keydown_fn = onZoomKey;
     window.addEventListener('keydown', onZoomKey, true);
+  }
+
+  /* macOS hide-on-close: intercept closing the last local Hub window (red X / Cmd+W) and hide the app natively instead of destroying the renderer */
+  if (!IS_SWARM_PLUGIN_FRAME && DETECTED_OS === 'darwin' && window.electronNative) {
+    let hideOnCloseEnabled = MODULES.hideOnClose !== false;
+    let hostWindowCount =
+      typeof boot.hostWindowCount === 'number' && boot.hostWindowCount >= 1
+        ? boot.hostWindowCount
+        : typeof window.__ag_host_window_count === 'number' && window.__ag_host_window_count >= 1
+          ? window.__ag_host_window_count
+          : 1;
+    let allowUnloadUntil = 0;
+    let lastHideRpcAt = 0;
+
+    window.__ag_host_window_count = hostWindowCount;
+    window.__ag_set_host_window_count = (count) => {
+      if (typeof count === 'number' && count >= 1) {
+        hostWindowCount = count;
+        window.__ag_host_window_count = count;
+      }
+    };
+    window.__ag_set_hide_on_close = (on) => {
+      hideOnCloseEnabled = Boolean(on);
+    };
+    window.__ag_allow_next_unload = (ms = 2000) => {
+      allowUnloadUntil = Date.now() + Math.max(200, Number(ms) || 2000);
+    };
+
+    const onHideCloseKeydown = (ev) => {
+      const key = String(ev.key || '').toLowerCase();
+      /* Allow Cmd+R / Cmd+Shift+R / F5 reloads to pass through beforeunload untouched */
+      if ((ev.metaKey && !ev.ctrlKey && !ev.altKey && key === 'r') || ev.key === 'F5') {
+        allowUnloadUntil = Date.now() + 2000;
+      }
+    };
+
+    const onHideBeforeUnload = (ev) => {
+      if (runtimeDisposed || !ENABLED || !hideOnCloseEnabled) return;
+      if (window.sshRemote) return;
+      if (Date.now() < allowUnloadUntil) return;
+      if (hostWindowCount > 1) return;
+      /* Never trap window close if the daemon RPC bridge is unavailable */
+      if (typeof window.__agProjectRpc !== 'function' || typeof window.__agProjectCall !== 'function') return;
+
+      ev.preventDefault();
+      ev.returnValue = '';
+
+      const now = Date.now();
+      if (now - lastHideRpcAt >= 300) {
+        lastHideRpcAt = now;
+        window.__agProjectCall('hideHostWindow', {}, 3000).catch(() => {});
+      }
+    };
+
+    window.__ag_hide_on_close_keydown_fn = onHideCloseKeydown;
+    window.__ag_hide_on_close_beforeunload_fn = onHideBeforeUnload;
+    window.addEventListener('keydown', onHideCloseKeydown, true);
+    window.addEventListener('beforeunload', onHideBeforeUnload);
+    window.__ag_cleanup_fns.push(() => {
+      try {
+        window.removeEventListener('keydown', onHideCloseKeydown, true);
+      } catch {}
+      try {
+        window.removeEventListener('beforeunload', onHideBeforeUnload);
+      } catch {}
+    });
   }
 
   /* Composer live metrics pill (#ag-live-metrics-pill) & route observer */
@@ -1184,6 +1266,7 @@
   /* Execute user/custom.js with unified ctx */
   window.__AG_PATCH_CTX__ = {
     version: PATCH_VERSION,
+    platform: DETECTED_OS,
     config: boot.config || {},
     modules: MODULES,
     features: MODULES,

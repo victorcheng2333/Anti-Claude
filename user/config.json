@@ -13,6 +13,7 @@
     "deadlockHealer": true,
     "coldBootHealer": true,
     "zoomShortcuts": true,
+    "hideOnClose": true,
     "customCss": true,
     "customJs": true,
     "claudeUxStepUnfold": false,

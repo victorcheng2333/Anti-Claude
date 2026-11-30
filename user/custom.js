@@ -299,8 +299,17 @@
     customizations: effectiveModBool('claudeUxCustomizations', true),
     codeFold: effectiveModBool('claudeUxCodeFold', true),
     overviewPanel: effectiveModBool('claudeUxOverviewPanel', true),
-    zhTitleFix: effectiveModBool('claudeUxZhTitleFix', true)
+    zhTitleFix: effectiveModBool('claudeUxZhTitleFix', true),
+    hideOnClose: effectiveModBool('hideOnClose', true)
   };
+  const IS_MAC_HOST =
+    (typeof ctx !== 'undefined' && ctx && ctx.platform) === 'darwin' ||
+    /Mac/i.test((typeof navigator !== 'undefined' && navigator.platform) || '');
+  if (IS_MAC_HOST && typeof window.__ag_set_hide_on_close === 'function') {
+    try {
+      window.__ag_set_hide_on_close(FEAT.hideOnClose);
+    } catch {}
+  }
   const L = (zh, en) => (FEAT.i18n ? zh : en);
 
   /* an older instance that was never cleaned up (no ctx.onCleanup) must not keep running */
@@ -8900,6 +8909,25 @@
   }
 
   const SETTINGS_GROUPS = [
+    ...(IS_MAC_HOST
+      ? [
+          {
+            id: 'window-system',
+            headingZh: '窗口与系统行为',
+            headingEn: 'Window & System',
+            items: [
+              [
+                'hideOnClose',
+                'hideOnClose',
+                '关闭窗口时隐藏到后台',
+                'Hide to Background on Close',
+                '在 macOS 上关闭最后一个主窗口（点红叉或 ⌘W）时原生隐藏而非销毁页面，再次点击程序坞或菜单栏秒开热恢复；多窗口关闭多余窗口和 ⌘Q 退出不受影响',
+                'On macOS, closing the last main window (red button or ⌘W) hides the app natively instead of destroying the page for instant reopen from Dock or Menu Bar; extra windows and ⌘Q quit normally'
+              ]
+            ]
+          }
+        ]
+      : []),
     {
       id: 'lang-typo',
       headingZh: '语言与排印',
@@ -8978,6 +9006,7 @@
       ]
     },
     {
+      id: 'sidebar-editing',
       headingZh: '侧边栏与消息编辑增强',
       headingEn: 'Sidebar & Editing',
       items: [
@@ -9051,6 +9080,91 @@
   let settingsStatsProjOpen = false;
   let settingsStatsUnlinkedOpen = false;
   let settingsStatsBtnWrap = null;
+  let closeHelperStatus = null;
+  let closeHelperPollTimer = 0;
+
+  function stopCloseHelperPoll() {
+    cancelLater(closeHelperPollTimer);
+    closeHelperPollTimer = 0;
+  }
+
+  function updateCloseHelperRowUi(panel = settingsPanelEl) {
+    if (!panel) return;
+    const row = panel.querySelector('[data-ag-cux-close-helper-row]');
+    if (!row) return;
+    const descEl = row.querySelector('[data-ag-cux-close-helper-desc]');
+    const btnEl = row.querySelector('[data-ag-cux-close-helper-grant]');
+    const st = closeHelperStatus;
+    if (!st) {
+      if (descEl) descEl.textContent = L('正在检测原生红叉拦截助手状态…', 'Checking native macOS close-helper status…');
+      if (btnEl) {
+        btnEl.textContent = L('前往授权', 'Grant Access');
+        btnEl.disabled = false;
+      }
+      return;
+    }
+    if (st.tapActive && st.trusted) {
+      if (descEl) {
+        descEl.textContent = L(
+          '已获得 macOS 辅助功能权限并生效：点红叉或 ⌘W 将直接原生隐藏窗口。',
+          'macOS Accessibility permission granted and active: red close button & ⌘W hide the window natively.'
+        );
+      }
+      if (btnEl) {
+        btnEl.textContent = L('已生效', 'Active');
+        btnEl.disabled = true;
+      }
+      stopCloseHelperPoll();
+    } else if (st.lastError && !st.running && st.trusted !== false) {
+      if (descEl) {
+        descEl.textContent = L(
+          `原生拦截助手未能启动（${st.lastError}）`,
+          `Native close helper could not start (${st.lastError})`
+        );
+      }
+      if (btnEl) {
+        btnEl.textContent = L('重试授权', 'Retry');
+        btnEl.disabled = false;
+      }
+    } else {
+      if (descEl) {
+        descEl.textContent = L(
+          '需在「系统设置 → 隐私与安全性 → 辅助功能」勾选 AntiClaudeCloseHelper（授权后 2 秒内自动生效，无需重启）。',
+          'Enable AntiClaudeCloseHelper in System Settings › Privacy & Security › Accessibility (activates within 2s, no restart needed).'
+        );
+      }
+      if (btnEl) {
+        btnEl.textContent = L('前往授权', 'Grant Access');
+        btnEl.disabled = false;
+      }
+    }
+  }
+
+  function refreshCloseHelperStatus(scheduleFollowUp = false) {
+    if (!IS_MAC_HOST || !FEAT.hideOnClose || typeof window.__agProjectCall !== 'function') return;
+    window
+      .__agProjectCall('getCloseHelperStatus', {}, 5000)
+      .then((res) => {
+        if (res && res.ok) {
+          closeHelperStatus = res;
+          updateCloseHelperRowUi();
+          if (
+            scheduleFollowUp &&
+            settingsPanelEl &&
+            !settingsPanelEl.hidden &&
+            FEAT.hideOnClose &&
+            !(res.tapActive && res.trusted)
+          ) {
+            stopCloseHelperPoll();
+            closeHelperPollTimer = later(() => {
+              closeHelperPollTimer = 0;
+              refreshCloseHelperStatus(true);
+            }, 2000);
+          }
+        }
+      })
+      .catch(() => {});
+  }
 
   const SVG_BUBBLE_CHECK =
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
@@ -9235,6 +9349,21 @@
                 </div>`
                   : ''
               }
+              ${
+                grp.id === 'window-system' && IS_MAC_HOST && FEAT.hideOnClose
+                  ? `<div class="ag-cux-settings-row" data-ag-cux-close-helper-row>
+                  <div style="min-width:0">
+                    <div class="ag-cux-settings-title">${escapeHtml(L('macOS 辅助功能权限（红叉拦截）', 'macOS Accessibility Access (Red Close Button)'))}</div>
+                    <div class="ag-cux-settings-desc" data-ag-cux-close-helper-desc>${escapeHtml(
+                      L('正在检测原生红叉拦截助手状态…', 'Checking native macOS close-helper status…')
+                    )}</div>
+                  </div>
+                  <button type="button" class="ag-cux-action-btn" data-ag-cux-close-helper-grant>${escapeHtml(
+                    L('前往授权', 'Grant Access')
+                  )}</button>
+                </div>`
+                  : ''
+              }
             </div>
           </div>
           ${grp.id === 'lang-typo' ? renderUserBubbleSettingsSection() : ''}`
@@ -9269,6 +9398,25 @@
     if (fixTitlesBtn) {
       fixTitlesBtn.addEventListener('click', () => {
         runBatchFixEnglishTitles();
+      });
+    }
+    const grantCloseHelperBtn = panel.querySelector('[data-ag-cux-close-helper-grant]');
+    if (grantCloseHelperBtn) {
+      updateCloseHelperRowUi(panel);
+      refreshCloseHelperStatus(true);
+      grantCloseHelperBtn.addEventListener('click', () => {
+        if (typeof window.__agProjectCall !== 'function') return;
+        grantCloseHelperBtn.disabled = true;
+        window
+          .__agProjectCall('requestCloseHelperPermission', { revealApp: false }, 8000)
+          .then((res) => {
+            if (res && res.ok) closeHelperStatus = res;
+            updateCloseHelperRowUi(panel);
+            refreshCloseHelperStatus(true);
+          })
+          .catch(() => {
+            grantCloseHelperBtn.disabled = false;
+          });
       });
     }
     panel.querySelectorAll('[data-ag-cux-bubble-preset]').forEach((btn) => {
@@ -9378,6 +9526,19 @@
     } else if (featKey === 'zhTitleFix') {
       if (on) scheduleZhTitleAutoFix();
       else cancelLater(zhTitleAutoFixTimer);
+    } else if (featKey === 'hideOnClose') {
+      if (typeof window.__ag_set_hide_on_close === 'function') {
+        try {
+          window.__ag_set_hide_on_close(on);
+        } catch {}
+      }
+      if (!on) {
+        stopCloseHelperPoll();
+        closeHelperStatus = null;
+      }
+      if (settingsPanelEl && !settingsPanelEl.hidden) {
+        renderSettingsPanelContent(settingsPanelEl);
+      }
     }
     syncSidebarEnhancements();
     scheduleSync();

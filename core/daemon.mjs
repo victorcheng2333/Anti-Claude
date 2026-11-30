@@ -83,6 +83,7 @@ const ALLOWED_UI_MODULE_KEYS = new Set([
   'deadlockHealer',
   'coldBootHealer',
   'zoomShortcuts',
+  'hideOnClose',
   'customCss',
   'customJs',
   'claudeUxStepUnfold',
@@ -283,11 +284,15 @@ export function claimPidFile({
     fs.writeFileSync(pidFile, `${process.pid}\n`, 'utf8');
     if (bindExit && !pidCleanupBound && pidFile === PID_FILE) {
       pidCleanupBound = true;
-      process.on('exit', () => removeOwnPidFile(PID_FILE));
+      process.on('exit', () => {
+        stopMacCloseHelper();
+        removeOwnPidFile(PID_FILE);
+      });
       for (const sig of ['SIGTERM', 'SIGINT']) {
         process.on(sig, () => {
           if (shuttingDown) return;
           shuttingDown = true;
+          stopMacCloseHelper();
           const finish = () => {
             removeOwnPidFile(PID_FILE);
             process.exit(0);
@@ -1092,6 +1097,7 @@ function rebuildBundleIfNeeded() {
       i18n: false,
       metrics: true,
       zoomShortcuts: true,
+      hideOnClose: true,
       customCss: true,
       customJs: true
     },
@@ -1142,12 +1148,13 @@ function rebuildBundleIfNeeded() {
   return true;
 }
 
-function buildRuntimeScript(hostThemeMode = null, rpcToken = '', rpcSessionId = '') {
+function buildRuntimeScript(hostThemeMode = null, rpcToken = '', rpcSessionId = '', hostWindowCount = 1) {
   if (!cachedRuntimeTemplate || !cachedBootPayloadBase) return '';
   const extra = {};
   if (hostThemeMode) extra.hostThemeMode = hostThemeMode;
   if (rpcToken) extra.rpcToken = rpcToken;
   if (rpcSessionId) extra.rpcSessionId = rpcSessionId;
+  if (typeof hostWindowCount === 'number' && hostWindowCount >= 1) extra.hostWindowCount = hostWindowCount;
   const payload = Object.keys(extra).length > 0 ? Object.assign({}, cachedBootPayloadBase, extra) : cachedBootPayloadBase;
   return cachedRuntimeTemplate.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(payload)});`);
 }
@@ -3695,6 +3702,367 @@ function handleScanEnglishTitlesRpc(payload, conversationsDir) {
   return { ok: true, agyAvailable, candidates };
 }
 
+const MAC_HIDE_APP_BUNDLE_IDS = ['com.google.antigravity', 'com.google.antigravity.insiders'];
+let lastMacHideAt = 0;
+
+export function resolveMacAntigravityPid({
+  portFile = path.join(HOME, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort'),
+  readlinkSync = fs.readlinkSync,
+  killProbe = process.kill
+} = {}) {
+  try {
+    if (!portFile) return 0;
+    const lockPath = path.join(path.dirname(portFile), 'SingletonLock');
+    const linkTarget = String(readlinkSync(lockPath) || '');
+    const m = linkTarget.match(/-(\d+)$/);
+    if (!m) return 0;
+    const pid = Number(m[1]);
+    if (!Number.isInteger(pid) || pid <= 1) return 0;
+    try {
+      killProbe(pid, 0);
+      return pid;
+    } catch {
+      return 0;
+    }
+  } catch {
+    return 0;
+  }
+}
+
+export function buildMacHideAppJxa(pid = 0, bundleIds = MAC_HIDE_APP_BUNDLE_IDS) {
+  const safePid = Number.isInteger(pid) && pid > 1 ? pid : 0;
+  const safeBundles = Array.isArray(bundleIds)
+    ? bundleIds.filter((b) => typeof b === 'string' && /^[a-zA-Z0-9._-]+$/.test(b))
+    : MAC_HIDE_APP_BUNDLE_IDS;
+  return [
+    'ObjC.import("AppKit");',
+    `const targetPid = ${safePid};`,
+    `const bundleIds = ${JSON.stringify(safeBundles)};`,
+    'let app = targetPid > 0 ? $.NSRunningApplication.runningApplicationWithProcessIdentifier(targetPid) : null;',
+    'if (!app || app.isNil()) {',
+    '  for (let i = 0; i < bundleIds.length; i++) {',
+    '    const list = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleIds[i]);',
+    '    if (list && list.count > 0) {',
+    '      app = list.objectAtIndex(0);',
+    '      for (let j = 0; j < list.count; j++) {',
+    '        const cand = list.objectAtIndex(j);',
+    '        if (cand && !cand.isNil() && cand.isActive) { app = cand; break; }',
+    '      }',
+    '      break;',
+    '    }',
+    '  }',
+    '}',
+    'if (!app || app.isNil()) {',
+    '  JSON.stringify({ ok: false, hidden: false, error: "app_not_found" });',
+    '} else {',
+    '  const hidden = Boolean(app.hide());',
+    '  JSON.stringify({ ok: true, hidden, pid: Number(app.processIdentifier) || 0 });',
+    '}'
+  ].join('\n');
+}
+
+export function hideMacAntigravityApp({
+  portFile = '',
+  platform = process.platform,
+  execFileFn = execFile,
+  readlinkSync = fs.readlinkSync,
+  killProbe = process.kill,
+  nowFn = Date.now,
+  minIntervalMs = 250
+} = {}) {
+  if (platform !== 'darwin') {
+    return Promise.resolve({ ok: false, hidden: false, error: 'unsupported_platform' });
+  }
+  const now = nowFn();
+  if (minIntervalMs > 0 && now - lastMacHideAt < minIntervalMs) {
+    return Promise.resolve({ ok: true, hidden: true, throttled: true });
+  }
+  lastMacHideAt = now;
+  const pid = resolveMacAntigravityPid({ portFile, readlinkSync, killProbe });
+  const jxa = buildMacHideAppJxa(pid);
+  return new Promise((resolve) => {
+    execFileFn('osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 3000 }, (err, stdout, stderr) => {
+      if (err) {
+        return resolve({
+          ok: false,
+          hidden: false,
+          pid,
+          error: String(stderr || err.message || 'osascript_failed').trim()
+        });
+      }
+      try {
+        const parsed = JSON.parse(String(stdout || '').trim());
+        resolve({
+          ok: Boolean(parsed?.ok),
+          hidden: Boolean(parsed?.hidden),
+          pid: Number(parsed?.pid) || pid,
+          ...(parsed?.error ? { error: String(parsed.error) } : {})
+        });
+      } catch {
+        resolve({ ok: true, hidden: true, pid });
+      }
+    });
+  });
+}
+
+export function resetMacHideThrottleForTest() {
+  lastMacHideAt = 0;
+}
+
+const MAC_CLOSE_HELPER_SRC = path.join(__dirname, 'mac-close-helper.swift');
+const MAC_CLOSE_HELPER_APP = path.join(STATE_DIR, 'bin', 'AntiClaudeCloseHelper.app');
+const MAC_CLOSE_HELPER_BIN = path.join(MAC_CLOSE_HELPER_APP, 'Contents', 'MacOS', 'AntiClaudeCloseHelper');
+const MAC_CLOSE_HELPER_HASH_FILE = path.join(MAC_CLOSE_HELPER_APP, 'Contents', 'Resources', 'source.sha256');
+const MAC_CLOSE_HELPER_STATUS_FILE = path.join(STATE_DIR, 'close-helper-status.json');
+const MAC_CLOSE_HELPER_LOG_FILE = path.join(STATE_DIR, 'daemon.log');
+const MAC_CLOSE_HELPER_BUNDLE_ID = 'com.antigravity.anti-claude.close-helper';
+
+function buildMacCloseHelperInfoPlist() {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>AntiClaudeCloseHelper</string>
+  <key>CFBundleIdentifier</key>
+  <string>${MAC_CLOSE_HELPER_BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>AntiClaudeCloseHelper</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+`;
+}
+
+export function ensureMacCloseHelperBuilt({
+  platform = process.platform,
+  srcFile = MAC_CLOSE_HELPER_SRC,
+  appDir = MAC_CLOSE_HELPER_APP,
+  execFileSyncFn = execFileSync
+} = {}) {
+  if (platform !== 'darwin') {
+    return { ok: false, rebuilt: false, error: 'unsupported_platform', appDir, binPath: '' };
+  }
+  const macosDir = path.join(appDir, 'Contents', 'MacOS');
+  const resDir = path.join(appDir, 'Contents', 'Resources');
+  const binPath = path.join(macosDir, 'AntiClaudeCloseHelper');
+  const plistPath = path.join(appDir, 'Contents', 'Info.plist');
+  const hashFile = path.join(resDir, 'source.sha256');
+
+  let srcHash = '';
+  try {
+    const srcBuf = fs.readFileSync(srcFile);
+    srcHash = crypto.createHash('sha256').update(srcBuf).digest('hex');
+  } catch (err) {
+    return { ok: false, rebuilt: false, error: `source_missing:${err?.message || err}`, appDir, binPath };
+  }
+
+  try {
+    if (
+      fs.existsSync(binPath) &&
+      fs.existsSync(plistPath) &&
+      fs.existsSync(hashFile) &&
+      fs.readFileSync(hashFile, 'utf8').trim() === srcHash
+    ) {
+      return { ok: true, rebuilt: false, appDir, binPath, hash: srcHash };
+    }
+  } catch {}
+
+  try {
+    fs.mkdirSync(macosDir, { recursive: true });
+    fs.mkdirSync(resDir, { recursive: true });
+    writeAtomicUtf8(plistPath, buildMacCloseHelperInfoPlist());
+    const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      execFileSyncFn(
+        'swiftc',
+        ['-O', '-framework', 'Cocoa', '-framework', 'ApplicationServices', srcFile, '-o', tmpBin],
+        { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }
+      );
+      fs.chmodSync(tmpBin, 0o755);
+      fs.renameSync(tmpBin, binPath);
+    } catch (err) {
+      try {
+        fs.rmSync(tmpBin, { force: true });
+      } catch {}
+      const detail = err?.stderr ? String(err.stderr).trim() : String(err?.message || err);
+      return { ok: false, rebuilt: false, error: `compile_failed:${detail.slice(0, 260)}`, appDir, binPath };
+    }
+    try {
+      execFileSyncFn('codesign', ['--force', '--sign', '-', appDir], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 15000
+      });
+    } catch {}
+    writeAtomicUtf8(hashFile, `${srcHash}\n`);
+    return { ok: true, rebuilt: true, appDir, binPath, hash: srcHash };
+  } catch (err) {
+    return { ok: false, rebuilt: false, error: String(err?.message || err), appDir, binPath };
+  }
+}
+
+const macCloseHelperState = {
+  lastError: '',
+  appPath: MAC_CLOSE_HELPER_APP,
+  binPath: MAC_CLOSE_HELPER_BIN,
+  lastLaunchAt: 0
+};
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readLiveMacCloseHelperStatus() {
+  const raw = readJsonOrFallback(MAC_CLOSE_HELPER_STATUS_FILE, null);
+  if (!raw || typeof raw !== 'object') {
+    return { running: false, trusted: null, tapActive: false, pid: 0, reason: '' };
+  }
+  const pid = Number(raw.pid) || 0;
+  const alive = Boolean(raw.running) && isProcessAlive(pid);
+  if (!alive) {
+    return {
+      running: false,
+      trusted: typeof raw.trusted === 'boolean' ? raw.trusted : null,
+      tapActive: false,
+      pid: 0,
+      reason: String(raw.reason || '')
+    };
+  }
+  return {
+    running: true,
+    trusted: typeof raw.trusted === 'boolean' ? raw.trusted : null,
+    tapActive: Boolean(raw.tapActive),
+    pid,
+    reason: String(raw.reason || '')
+  };
+}
+
+export function getMacCloseHelperStatus() {
+  const supported = process.platform === 'darwin';
+  const enabled = Boolean(supported && activeConfig.enabled && activeConfig.modules.hideOnClose !== false);
+  const live = supported ? readLiveMacCloseHelperStatus() : { running: false, trusted: null, tapActive: false, pid: 0, reason: '' };
+  return {
+    ok: true,
+    supported,
+    enabled,
+    running: live.running,
+    trusted: live.trusted,
+    tapActive: live.tapActive,
+    pid: live.pid,
+    appPath: macCloseHelperState.appPath,
+    binPath: macCloseHelperState.binPath,
+    lastError: live.reason && live.reason !== 'stopped' ? live.reason : macCloseHelperState.lastError || ''
+  };
+}
+
+function stopMacCloseHelper() {
+  const live = readLiveMacCloseHelperStatus();
+  if (live.running && live.pid > 1) {
+    try {
+      process.kill(live.pid, 'SIGTERM');
+    } catch {}
+  }
+}
+
+function syncMacCloseHelper({ prompt = false } = {}) {
+  if (process.platform !== 'darwin' || RUN_ONCE || VERIFY_ONCE || shuttingDown) {
+    return getMacCloseHelperStatus();
+  }
+  const wantRunning = Boolean(activeConfig.enabled && activeConfig.modules.hideOnClose !== false);
+  if (!wantRunning) {
+    stopMacCloseHelper();
+    return getMacCloseHelperStatus();
+  }
+
+  const built = ensureMacCloseHelperBuilt();
+  if (!built.ok) {
+    macCloseHelperState.lastError = built.error || 'build_failed';
+    console.warn(`[Anti-Claude Daemon] macCloseHelper unavailable: ${macCloseHelperState.lastError}`);
+    return getMacCloseHelperStatus();
+  }
+  macCloseHelperState.appPath = built.appDir;
+  macCloseHelperState.binPath = built.binPath;
+  macCloseHelperState.lastError = '';
+
+  const live = readLiveMacCloseHelperStatus();
+  if (live.running && !built.rebuilt) {
+    if (!prompt || live.trusted === true) {
+      return getMacCloseHelperStatus();
+    }
+    stopMacCloseHelper();
+  } else if (live.running && built.rebuilt) {
+    stopMacCloseHelper();
+  }
+
+  const now = Date.now();
+  if (!prompt && now - macCloseHelperState.lastLaunchAt < 3000) {
+    return getMacCloseHelperStatus();
+  }
+  macCloseHelperState.lastLaunchAt = now;
+
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const helperArgs = [
+    '--parent-pid',
+    String(process.pid),
+    '--status-file',
+    MAC_CLOSE_HELPER_STATUS_FILE,
+    '--log-file',
+    MAC_CLOSE_HELPER_LOG_FILE,
+    ...(prompt ? ['--prompt'] : [])
+  ];
+  const openArgs = prompt
+    ? ['-n', '-a', built.appDir, '--args', ...helperArgs]
+    : ['-n', '-g', '-a', built.appDir, '--args', ...helperArgs];
+  try {
+    const launcher = spawn('open', openArgs, { detached: true, stdio: 'ignore' });
+    launcher.unref();
+  } catch (err) {
+    macCloseHelperState.lastError = String(err?.message || err);
+  }
+  return getMacCloseHelperStatus();
+}
+
+function requestMacCloseHelperPermission({ revealApp = false } = {}) {
+  if (process.platform !== 'darwin') {
+    return { ok: false, error: 'unsupported_platform' };
+  }
+  const status = syncMacCloseHelper({ prompt: true });
+  setTimeout(() => {
+    try {
+      const child = spawn(
+        'open',
+        ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'],
+        { detached: true, stdio: 'ignore' }
+      );
+      child.unref();
+    } catch {}
+    if (revealApp && status.appPath && fs.existsSync(status.appPath)) {
+      try {
+        const revealChild = spawn('open', ['-R', status.appPath], { detached: true, stdio: 'ignore' });
+        revealChild.unref();
+      } catch {}
+    }
+  }, 450).unref?.();
+  return status;
+}
+
 async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
   let req;
   try {
@@ -3711,6 +4079,7 @@ async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
     if (action === 'saveUiPrefs') {
       const res = saveUiPrefs(payload);
       rebuildBundleIfNeeded();
+      syncMacCloseHelper();
       if (callerEntry && callerEntry.hostConfirmed) {
         callerEntry.injectedBundleHash = cachedBundleHash;
         await callerEntry.updateNewDocScript().catch(() => {});
@@ -3832,6 +4201,22 @@ async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       const convDir = callerEntry?.endpoint?.conversationsDir || path.join(HOME, '.gemini', 'antigravity', 'conversations');
       return { reqId, result: handleScanEnglishTitlesRpc(payload, convDir) };
     }
+    if (action === 'hideHostWindow') {
+      const channel = callerEntry?.endpoint?.channel || process.platform;
+      const openHostPages = countHostPagesForChannel(channel);
+      if (openHostPages > 1) {
+        return { reqId, result: { ok: false, hidden: false, error: 'multiple_windows_open', openHostPages } };
+      }
+      const res = await hideMacAntigravityApp({ portFile: callerEntry?.endpoint?.portFile || '' });
+      return { reqId, result: res };
+    }
+    if (action === 'getCloseHelperStatus') {
+      return { reqId, result: getMacCloseHelperStatus() };
+    }
+    if (action === 'requestCloseHelperPermission') {
+      const res = requestMacCloseHelperPermission({ revealApp: Boolean(payload?.revealApp) });
+      return { reqId, result: res };
+    }
     return { reqId, result: { ok: false, error: `unknown_action:${action}` } };
   } catch (err) {
     return { reqId, result: { ok: false, error: String(err?.message || err) } };
@@ -3846,6 +4231,36 @@ const attachedTargets = new Map();
 const skippedNonHostTargets = new Map();
 const targetThemeModes = new Map();
 const fallbackBackoffUntil = new Map();
+
+function countHostPagesForChannel(channel) {
+  let count = 0;
+  for (const [, target] of attachedTargets.entries()) {
+    if (
+      target.hostConfirmed &&
+      target.type === 'page' &&
+      (!channel || target.endpoint?.channel === channel)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function broadcastHostWindowCount(channel) {
+  const count = countHostPagesForChannel(channel);
+  const expr = `window.__ag_set_host_window_count && window.__ag_set_host_window_count(${count})`;
+  for (const [, target] of attachedTargets.entries()) {
+    if (
+      target.hostConfirmed &&
+      target.type === 'page' &&
+      (!channel || target.endpoint?.channel === channel) &&
+      typeof target.evalInHostContext === 'function'
+    ) {
+      target.evalInHostContext(expr, false).catch(() => {});
+    }
+  }
+  return count;
+}
 
 export function isAllowedOrigin(rawUrl) {
   const s = String(rawUrl || '');
@@ -4036,6 +4451,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (entry.trustedContextId !== null) params.contextId = entry.trustedContextId;
     return send('Runtime.evaluate', params);
   };
+  entry.evalInHostContext = evalInHostContext;
 
   const probeHostKind = async (contextId = null) => {
     let probeKind = 'non_host';
@@ -4108,10 +4524,12 @@ export async function attachTarget(page, endpoint, opts = {}) {
       if (!entry.rpcToken) entry.rpcToken = crypto.randomBytes(24).toString('hex');
       if (!entry.rpcSessionId) entry.rpcSessionId = crypto.randomBytes(12).toString('hex');
     }
+    const hostWindowCount = page.type === 'page' ? Math.max(1, countHostPagesForChannel(endpoint?.channel)) : 1;
     const scriptSource = buildRuntimeScript(
       hostMode,
       issueRpcAuth && page.type === 'page' ? entry.rpcToken : '',
-      issueRpcAuth && page.type === 'page' ? entry.rpcSessionId : ''
+      issueRpcAuth && page.type === 'page' ? entry.rpcSessionId : '',
+      hostWindowCount
     );
     if (!scriptSource) return;
     const evalRes = await evalInHostContext(scriptSource, true).catch(() => null);
@@ -4185,6 +4603,9 @@ export async function attachTarget(page, endpoint, opts = {}) {
     entry.rpcSessionId = page.type === 'page' ? crypto.randomBytes(12).toString('hex') : '';
     await bindHostBindings();
     await entry.injectNow();
+    if (page.type === 'page') {
+      broadcastHostWindowCount(endpoint?.channel);
+    }
     await entry.syncMetricsForSession(true);
   };
 
@@ -4306,6 +4727,9 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (attachedTargets.get(page.id) === entry) {
       attachedTargets.delete(page.id);
       targetThemeModes.delete(page.id);
+      if (page.type === 'page') {
+        broadcastHostWindowCount(endpoint?.channel);
+      }
       if (attachedTargets.size === 0 && typeof wakeMacBootstrap === 'function') {
         wakeMacBootstrap();
       }
@@ -4362,11 +4786,17 @@ export async function attachTarget(page, endpoint, opts = {}) {
 
     await entry.updateNewDocScript();
     await entry.injectNow();
+    if (page.type === 'page') {
+      broadcastHostWindowCount(endpoint?.channel);
+    }
     await entry.syncMetricsForSession(true);
   } catch {
     if (attachedTargets.get(page.id) === entry) {
       attachedTargets.delete(page.id);
       targetThemeModes.delete(page.id);
+      if (page.type === 'page') {
+        broadcastHostWindowCount(endpoint?.channel);
+      }
     }
     try {
       ws.close();
@@ -4394,6 +4824,7 @@ async function sync(opts = {}) {
         selfScriptWatcher = null;
       } else {
         shuttingDown = true;
+        stopMacCloseHelper();
         const supervised = isSupervisedDaemon();
         console.log(
           `[Anti-Claude Daemon] Detected daemon.mjs change on disk; exiting for ${supervised ? 'supervisor' : 'detached'} reload`
@@ -4423,6 +4854,7 @@ async function sync(opts = {}) {
   syncTickCount = (syncTickCount + 1) % 6000;
   try {
     const bundleChanged = rebuildBundleIfNeeded();
+    if (!readOnly && (bundleChanged || syncTickCount % 6 === 1)) syncMacCloseHelper();
     if (!readOnly && !activeConfig.enabled) targetThemeModes.clear();
     const shouldHeartbeatCheck = !readOnly && (bundleChanged || syncTickCount % 6 === 1);
 
@@ -4722,6 +5154,7 @@ if (isMainModule) {
       selfScriptWatcher = createSelfScriptWatcher();
     }
     rebuildBundleIfNeeded();
+    syncMacCloseHelper();
     console.log(`[Anti-Claude Daemon] Started (${cachedVersion}) | userDir=${USER_DIR} | sqlite=${Boolean(DatabaseSync)}`);
     await sync();
     setInterval(sync, 2500);
