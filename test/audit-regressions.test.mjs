@@ -259,6 +259,57 @@ test('[Audit #5] macOS cold-boot waitForMacRelaunchReady waits past 900ms Single
   assert.equal(openedWhenReplaced, 0);
 });
 
+test('macOS resolveMacRelaunchPlan uses configured custom launcher when present and falls back safely', async () => {
+  const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
+
+  const defaultPlan = daemon.resolveMacRelaunchPlan({
+    appBundle: '/Applications/Antigravity.app',
+    extraArgs: ['--foo=bar']
+  });
+  assert.equal(defaultPlan.useCustomLauncher, false);
+  assert.equal(defaultPlan.targetApp, '/Applications/Antigravity.app');
+  assert.deepEqual(defaultPlan.attempts[0], [
+    '-n',
+    '-a',
+    '/Applications/Antigravity.app',
+    '--args',
+    '--foo=bar',
+    '--remote-debugging-port=0'
+  ]);
+  assert.equal(defaultPlan.waitTries, 40);
+
+  const customPlan = daemon.resolveMacRelaunchPlan({
+    appBundle: '/Applications/Antigravity.app',
+    extraArgs: [],
+    customLauncherApp: '~/Applications/agy-agent.app',
+    homeDir: '/Users/tester',
+    existsSync: (p) => p === '/Users/tester/Applications/agy-agent.app'
+  });
+  assert.equal(customPlan.useCustomLauncher, true);
+  assert.equal(customPlan.targetApp, '/Users/tester/Applications/agy-agent.app');
+  assert.deepEqual(customPlan.attempts, [
+    ['-n', '-a', '/Users/tester/Applications/agy-agent.app'],
+    ['-a', '/Users/tester/Applications/agy-agent.app']
+  ]);
+  assert.equal(customPlan.waitTries, 60);
+
+  const missingFallback = daemon.resolveMacRelaunchPlan({
+    appBundle: '/Applications/Antigravity.app',
+    customLauncherApp: '/Applications/agy-agent.app',
+    existsSync: () => false
+  });
+  assert.equal(missingFallback.useCustomLauncher, false);
+  assert.equal(missingFallback.targetApp, '/Applications/Antigravity.app');
+
+  const nonAppFallback = daemon.resolveMacRelaunchPlan({
+    appBundle: '/Applications/Antigravity.app',
+    customLauncherApp: '/usr/local/bin/not-an-app',
+    existsSync: () => true
+  });
+  assert.equal(nonAppFallback.useCustomLauncher, false);
+  assert.equal(nonAppFallback.targetApp, '/Applications/Antigravity.app');
+});
+
 test('[Audit #14 & R2-#8] editing native scheduled task preserves multi-folder workspace_uris; foreign sidecar delete is rejected', async () => {
   const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-sidecar-test-'));

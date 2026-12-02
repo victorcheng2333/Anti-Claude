@@ -442,6 +442,49 @@ function hasRecentConversationWalActivity(conversationsDir, withinMs = 15000) {
  * checking both lock release and replacement processes across bounded retries so delayed lock
  * cleanup (e.g. ~900ms) never leaves the app closed.
  */
+export function resolveMacRelaunchPlan({
+  appBundle,
+  extraArgs = [],
+  customLauncherApp = '',
+  existsSync = fs.existsSync,
+  homeDir = HOME
+} = {}) {
+  const rawLauncher = String(customLauncherApp || '').trim();
+  if (rawLauncher) {
+    const expanded = rawLauncher.startsWith('~/')
+      ? path.join(homeDir, rawLauncher.slice(2))
+      : rawLauncher;
+    const launcherPath = path.resolve(expanded);
+    const resolvedBundle = appBundle ? path.resolve(appBundle) : '';
+    if (
+      /\.app$/i.test(launcherPath) &&
+      launcherPath !== resolvedBundle &&
+      existsSync(launcherPath)
+    ) {
+      return {
+        targetApp: launcherPath,
+        useCustomLauncher: true,
+        attempts: [
+          ['-n', '-a', launcherPath],
+          ['-a', launcherPath]
+        ],
+        waitTries: 60
+      };
+    }
+  }
+  const launchArgs = [...extraArgs, '--remote-debugging-port=0'];
+  return {
+    targetApp: appBundle,
+    useCustomLauncher: false,
+    attempts: [
+      ['-n', '-a', appBundle, '--args', ...launchArgs],
+      ['-n', '-a', appBundle, '--args', ...launchArgs],
+      ['-a', appBundle, '--args', ...launchArgs]
+    ],
+    waitTries: 40
+  };
+}
+
 export async function waitForMacRelaunchReady({
   targetPid,
   isProcessAlive,
@@ -638,25 +681,27 @@ function startMacCdpBootstrap() {
   };
 
   const openAppWithRetry = async (appBundle, extraArgs = []) => {
+    rebuildBundleIfNeeded();
     try {
       fs.rmSync(portFile, { force: true });
     } catch {}
-    const launchArgs = [...extraArgs, '--remote-debugging-port=0'];
-    const attempts = [
-      ['-n', '-a', appBundle, '--args', ...launchArgs],
-      ['-n', '-a', appBundle, '--args', ...launchArgs],
-      ['-a', appBundle, '--args', ...launchArgs]
-    ];
-    for (let i = 0; i < attempts.length; i++) {
+    const customLauncherApp = String(
+      process.env.ANTI_CLAUDE_MAC_RELAUNCH_APP || activeConfig.macRelaunchApp || ''
+    ).trim();
+    const plan = resolveMacRelaunchPlan({ appBundle, extraArgs, customLauncherApp });
+    if (plan.useCustomLauncher) {
+      console.log(`[Anti-Claude Daemon] Relaunching via custom launcher: ${plan.targetApp}`);
+    }
+    for (let i = 0; i < plan.attempts.length; i++) {
       const err = await new Promise((resolve) => {
-        execFile('/usr/bin/open', attempts[i], { timeout: 10000 }, (e) => resolve(e || null));
+        execFile('/usr/bin/open', plan.attempts[i], { timeout: 10000 }, (e) => resolve(e || null));
       });
       if (!err) {
-        waitPortAndSync(40);
+        waitPortAndSync(plan.waitTries);
         return true;
       }
-      console.warn(`[Anti-Claude Daemon] open attempt ${i + 1} failed for ${appBundle}: ${err.message || err}`);
-      if (i < attempts.length - 1) {
+      console.warn(`[Anti-Claude Daemon] open attempt ${i + 1} failed for ${plan.targetApp}: ${err.message || err}`);
+      if (i < plan.attempts.length - 1) {
         await new Promise((r) => setTimeout(r, 800));
       }
     }
@@ -899,6 +944,7 @@ let activeConfig = {
   enabled: true,
   contextLimit: 256000,
   contextLimitOverride: 0,
+  macRelaunchApp: '',
   modules: {},
   endpoints: []
 };
@@ -1120,6 +1166,7 @@ function rebuildBundleIfNeeded() {
     enabled,
     contextLimit: Number(rawCfg?.contextLimit) > 0 ? Number(rawCfg.contextLimit) : 256000,
     contextLimitOverride: Number(rawCfg?.contextLimitOverride) > 0 ? Number(rawCfg.contextLimitOverride) : 0,
+    macRelaunchApp: typeof rawCfg?.macRelaunchApp === 'string' ? rawCfg.macRelaunchApp.trim() : '',
     modules,
     endpoints
   };
