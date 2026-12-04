@@ -1129,7 +1129,7 @@ test('dictation editor isolation, ask-question icon removal & Orchestrator model
   assert.equal(btn.textContent.trim(), 'Gemini 4 Carbon Extra');
 
   /* 4. Primary list follows the curated order: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator Neon,
-        Claude Opus 5.5 (Sonnet 5.5 is absent from this account); the active non-primary model marks 更多模型 without an Orch label */
+        Orchestrator · Claude Opus 5.5, Claude Opus 5.5 (Sonnet 5.5 is absent from this account); the active non-primary model marks 更多模型 without an Orch label */
   btn.__reactFiber$m = {
     memoizedProps: {
       selectedModel: { label: 'Gemini 4 Argon (High)', value: 'a-h' },
@@ -1141,6 +1141,7 @@ test('dictation editor isolation, ask-question icon removal & Orchestrator model
         { label: 'Gemini 3.8 Flash', value: 'f' },
         { label: 'Gemini 4 Neon (High)', value: 'n-h' },
         { label: 'Orchestrator (Neon)', value: 'orch-neon' },
+        { label: 'Orchestrator · Claude Opus 5.5', value: 'orch-opus' },
         { label: 'Claude Opus 5.5', value: 'opus' }
       ]
     }
@@ -1155,6 +1156,7 @@ test('dictation editor isolation, ask-question icon removal & Orchestrator model
     'Gemini 4 Carbon',
     'Gemini 4 Hydrogen',
     'Orchestrator (Neon)',
+    'Orchestrator · Claude Opus 5.5',
     'Claude Opus 5.5'
   ]);
   const moreRow = mainPop.querySelector('[data-ag-cm-subtrigger="more"]');

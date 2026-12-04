@@ -2338,8 +2338,8 @@ test('[v2.34.0 Orchestrator Planners & Thinking Effort] unlocks thinking effort 
       ['setSelected', 1537]
     ]);
 
-    /* 3. Gemini 4 Carbon and Orchestrator · Gemini 4 Neon sit in the primary list; More models keeps the remaining
-          dynamic Orchestrator planners incl. Claude Opus 5.5 without legacy duplicates */
+    /* 3. Gemini 4 Carbon, Orchestrator · Gemini 4 Neon, and Orchestrator · Claude Opus 5.5 sit in the primary list;
+          More models keeps the remaining dynamic Orchestrator planners without legacy duplicates */
     openMenu();
     assert.ok(
       mainPop.querySelector('[data-ag-cm-family="Gemini 4 Carbon"]'),
@@ -2349,19 +2349,22 @@ test('[v2.34.0 Orchestrator Planners & Thinking Effort] unlocks thinking effort 
       mainPop.querySelector('[data-ag-cm-family="Orchestrator · Gemini 4 Neon"]'),
       'Orchestrator · Gemini 4 Neon sits in the primary list'
     );
+    assert.ok(
+      mainPop.querySelector('[data-ag-cm-family="Orchestrator · Claude Opus 5.5"]'),
+      'Orchestrator · Claude Opus 5.5 sits in the primary list'
+    );
     mainPop.querySelector('[data-ag-cm-subtrigger="more"]').click();
     const moreLabels = Array.from(subPop.querySelectorAll('[data-ag-cm-more-family]')).map((el) =>
       el.getAttribute('data-ag-cm-more-family')
     );
     assert.deepEqual(moreLabels, [
       'Orchestrator · Gemini 4 Carbon',
-      'Orchestrator · Gemini 4 Argon',
-      'Orchestrator · Claude Opus 5.5'
+      'Orchestrator · Gemini 4 Argon'
     ]);
 
     /* 4. Selecting Claude Opus 5.5 inherits High effort, calls select(1402), and exposes Low/Medium/High only */
     calls.length = 0;
-    subPop.querySelector('[data-ag-cm-more-family="Orchestrator · Claude Opus 5.5"]').click();
+    mainPop.querySelector('[data-ag-cm-family="Orchestrator · Claude Opus 5.5"]').click();
     assert.deepEqual(calls, [
       ['orchSelect', 1402],
       ['setSelected', 1537]

@@ -3301,6 +3301,13 @@
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bcarbon\b/i.test(f.baseName)),
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bhydrogen\b/i.test(f.baseName)),
       () => allOrchFamilies.find((f) => /\bneon\b/i.test(f.baseName)),
+      () => {
+        const strip = (s) => String(s || '').replace(/^Orchestrator\s*·\s*/i, '');
+        return (
+          allOrchFamilies.find((f) => !/·/.test(strip(f.baseName)) && /\bopus\b.*\b5\.5\b/i.test(f.baseName)) ||
+          allOrchFamilies.find((f) => !/·/.test(strip(f.baseName)) && /\bopus\b/i.test(f.baseName))
+        );
+      },
       () =>
         nonOrchFamilies.find((f) => !/·/.test(f.baseName) && /^claude\b.*\bopus\b.*\b5\.5\b/i.test(f.baseName)) ||
         nonOrchFamilies.find((f) => !/·/.test(f.baseName) && /^claude\b.*\bopus\b/i.test(f.baseName)),
@@ -4673,7 +4680,7 @@
       if (t) t.focus();
       return;
     }
-    if (plain && /^[1-6]$/.test(e.key)) {
+    if (plain && /^[1-7]$/.test(e.key)) {
       const inEditable = Boolean(
         active &&
           (active.isContentEditable ||
@@ -9464,8 +9471,8 @@
           'modelMenu',
           '分层模型选择器 (⌘/)',
           'Layered Model Picker (⌘/)',
-          '精简主列表为 6 款主力模型，独立拆分思考强度与更多模型二级菜单',
-          'Compact 6-model primary list with dedicated Thinking effort & More models flyouts'
+          '精简主列表为 7 款主力模型，独立拆分思考强度与更多模型二级菜单',
+          'Compact 7-model primary list with dedicated Thinking effort & More models flyouts'
         ],
         [
           'claudeUxContextRing',
