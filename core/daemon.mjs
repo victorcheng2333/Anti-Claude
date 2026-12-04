@@ -11,6 +11,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -3539,6 +3540,96 @@ export function resolveAgyBinaryPath() {
   return null;
 }
 
+/* launchd starts the daemon without the shell's proxy variables, so agy would hit the API directly and fail with
+   "User location is not supported" in restricted regions. Resolve a proxy for agy child processes in this order:
+   daemon env -> ANTI_CLAUDE_AGY_PROXY / config.json `agyProxy` -> common local proxy ports (Clash Verge, Clash, Surge, V2rayU). */
+export const AGY_PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+export const AGY_PROXY_PROBE_PORTS = [7897, 7890, 6152, 1087];
+const AGY_PROXY_DISABLE_VALUES = new Set(['off', 'none', 'false', 'direct', '0']);
+const AGY_PROXY_CACHE_TTL_MS = 60_000;
+let cachedAgyProxy = null;
+let lastLoggedAgyProxySig = '';
+
+export function probeLocalProxyPort(port, { host = '127.0.0.1', timeoutMs = 300 } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const sock = net.createConnection({ host, port });
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      try {
+        sock.destroy();
+      } catch {}
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+function readAgyProxyConfigValue() {
+  const cfg = readJsonOrFallback(path.join(USER_DIR, 'config.json'), null);
+  const v = cfg && typeof cfg === 'object' ? cfg.agyProxy : undefined;
+  if (v === false) return 'off';
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+export async function resolveAgyProxy({
+  env = process.env,
+  configProxy = readAgyProxyConfigValue(),
+  probeFn = probeLocalProxyPort,
+  ports = AGY_PROXY_PROBE_PORTS
+} = {}) {
+  for (const key of AGY_PROXY_ENV_KEYS) {
+    const v = String(env?.[key] || '').trim();
+    if (v) return { url: '', source: 'env' };
+  }
+  const explicit = String(env?.ANTI_CLAUDE_AGY_PROXY || '').trim() || String(configProxy || '').trim();
+  if (explicit) {
+    if (AGY_PROXY_DISABLE_VALUES.has(explicit.toLowerCase())) return { url: '', source: 'disabled' };
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(explicit) ? explicit : `http://${explicit}`;
+    return { url, source: 'config' };
+  }
+  for (const port of Array.isArray(ports) ? ports : []) {
+    if (await Promise.resolve(probeFn(port)).catch(() => false)) {
+      return { url: `http://127.0.0.1:${port}`, source: 'probe' };
+    }
+  }
+  return { url: '', source: 'none' };
+}
+
+export function buildAgyChildEnv(baseEnv, proxyUrl) {
+  const env = { ...(baseEnv || {}), AGY_CLI_DISABLE_AUTO_UPDATE: 'true', NO_COLOR: '1' };
+  if (proxyUrl) {
+    for (const key of AGY_PROXY_ENV_KEYS) env[key] = proxyUrl;
+    if (!env.NO_PROXY && !env.no_proxy) {
+      env.NO_PROXY = 'localhost,127.0.0.1,::1';
+      env.no_proxy = env.NO_PROXY;
+    }
+  }
+  return env;
+}
+
+async function getAgyChildEnv() {
+  const now = Date.now();
+  if (!cachedAgyProxy || now - cachedAgyProxy.at > AGY_PROXY_CACHE_TTL_MS) {
+    const res = await resolveAgyProxy().catch(() => ({ url: '', source: 'none' }));
+    cachedAgyProxy = { ...res, at: now };
+    const sig = `${res.source}|${res.url}`;
+    if (sig !== lastLoggedAgyProxySig) {
+      lastLoggedAgyProxySig = sig;
+      console.log(`[Anti-Claude Daemon] agy proxy: source=${res.source}${res.url ? ` url=${res.url}` : ''}`);
+    }
+  }
+  return buildAgyChildEnv(process.env, cachedAgyProxy.url);
+}
+
+export function resetAgyProxyCacheForTest() {
+  cachedAgyProxy = null;
+  lastLoggedAgyProxySig = '';
+}
+
 export function buildZhTitlePrompt(englishTitle, firstUserPrompt) {
   const cleanTitle = String(englishTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const cleanPrompt = String(firstUserPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 300);
@@ -3715,19 +3806,16 @@ export function extractAgyErrorSummary(stdout, stderr, err) {
   return msgLine ? msgLine.slice(0, 240) : '';
 }
 
-async function listAgyModels(agyBin, timeoutMs = 15000, execFileFn = execFile) {
+async function listAgyModels(agyBin, timeoutMs = 15000, execFileFn = execFile, childEnv = null) {
   if (!agyBin) return [];
   try {
+    const env = childEnv || (await getAgyChildEnv());
     const { stdout } = await new Promise((resolve, reject) => {
       execFileFn(
         agyBin,
         ['models'],
         {
-          env: {
-            ...process.env,
-            AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-            NO_COLOR: '1'
-          },
+          env,
           timeout: timeoutMs,
           maxBuffer: 256 * 1024
         },
@@ -3765,13 +3853,16 @@ export async function generateZhTitleWithAgy({
   timeoutMs = 35000,
   printTimeoutSec = 30,
   execFileFn = execFile,
-  listModelsFn
+  listModelsFn,
+  childEnv
 } = {}) {
   if (!agyBin) return { ok: false, error: 'agy_not_found' };
   const prompt = buildZhTitlePrompt(englishTitle, firstUserPrompt);
   const hasExplicitModel = typeof model === 'string';
   const initialModel = hasExplicitModel ? model.trim() : resolveInitialTitleFixModel(agyBin);
-  const getModels = typeof listModelsFn === 'function' ? listModelsFn : (bin) => listAgyModels(bin, 15000, execFileFn);
+  const agyEnv = childEnv && typeof childEnv === 'object' ? childEnv : await getAgyChildEnv();
+  const getModels =
+    typeof listModelsFn === 'function' ? listModelsFn : (bin) => listAgyModels(bin, 15000, execFileFn, agyEnv);
 
   const runAgyOnce = async (selectedModel) => {
     const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-title-'));
@@ -3795,11 +3886,7 @@ export async function generateZhTitleWithAgy({
           args,
           {
             cwd: isoDir,
-            env: {
-              ...process.env,
-              AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-              NO_COLOR: '1'
-            },
+            env: agyEnv,
             timeout: timeoutMs,
             maxBuffer: 512 * 1024
           },

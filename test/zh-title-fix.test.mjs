@@ -262,3 +262,94 @@ test('generateZhTitleWithAgy returns failure and detail directly on non-model er
   assert.match(res.detail, /authentication required/);
   assert.equal(listCalled, false);
 });
+
+test('resolveAgyProxy prefers daemon env, then explicit config, then local port probe', async () => {
+  const neverProbe = async () => {
+    throw new Error('should not probe');
+  };
+
+  const fromEnv = await daemon.resolveAgyProxy({
+    env: { https_proxy: 'http://127.0.0.1:7897' },
+    configProxy: 'http://10.0.0.1:8080',
+    probeFn: neverProbe
+  });
+  assert.deepEqual(fromEnv, { url: '', source: 'env' });
+
+  const fromConfig = await daemon.resolveAgyProxy({ env: {}, configProxy: '127.0.0.1:7890', probeFn: neverProbe });
+  assert.deepEqual(fromConfig, { url: 'http://127.0.0.1:7890', source: 'config' });
+
+  const fromOverrideEnv = await daemon.resolveAgyProxy({
+    env: { ANTI_CLAUDE_AGY_PROXY: 'socks5://127.0.0.1:7891' },
+    configProxy: 'http://10.0.0.1:8080',
+    probeFn: neverProbe
+  });
+  assert.deepEqual(fromOverrideEnv, { url: 'socks5://127.0.0.1:7891', source: 'config' });
+
+  const disabled = await daemon.resolveAgyProxy({ env: {}, configProxy: 'off', probeFn: neverProbe });
+  assert.deepEqual(disabled, { url: '', source: 'disabled' });
+
+  const probed = [];
+  const fromProbe = await daemon.resolveAgyProxy({
+    env: {},
+    configProxy: '',
+    probeFn: async (port) => {
+      probed.push(port);
+      return port === 7890;
+    }
+  });
+  assert.deepEqual(fromProbe, { url: 'http://127.0.0.1:7890', source: 'probe' });
+  assert.deepEqual(probed, [7897, 7890]);
+
+  const none = await daemon.resolveAgyProxy({ env: {}, configProxy: '', probeFn: async () => false });
+  assert.deepEqual(none, { url: '', source: 'none' });
+});
+
+test('buildAgyChildEnv injects proxy variables only when a proxy url is resolved', () => {
+  const withProxy = daemon.buildAgyChildEnv({ PATH: '/usr/bin' }, 'http://127.0.0.1:7897');
+  for (const key of daemon.AGY_PROXY_ENV_KEYS) {
+    assert.equal(withProxy[key], 'http://127.0.0.1:7897');
+  }
+  assert.equal(withProxy.NO_PROXY, 'localhost,127.0.0.1,::1');
+  assert.equal(withProxy.PATH, '/usr/bin');
+  assert.equal(withProxy.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+
+  const keepNoProxy = daemon.buildAgyChildEnv({ no_proxy: 'corp.local' }, 'http://127.0.0.1:7897');
+  assert.equal(keepNoProxy.no_proxy, 'corp.local');
+  assert.equal(keepNoProxy.NO_PROXY, undefined);
+
+  const direct = daemon.buildAgyChildEnv({ PATH: '/usr/bin' }, '');
+  assert.equal(direct.HTTPS_PROXY, undefined);
+  assert.equal(direct.NO_COLOR, '1');
+});
+
+test('probeLocalProxyPort detects a listening port and rejects a closed one', async () => {
+  const net = await import('node:net');
+  const server = net.createServer((s) => s.destroy());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    assert.equal(await daemon.probeLocalProxyPort(port), true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  assert.equal(await daemon.probeLocalProxyPort(port), false);
+});
+
+test('generateZhTitleWithAgy passes the resolved proxy env to agy', async () => {
+  let seenEnv = null;
+  const execFileFn = (_bin, _args, opts, cb) => {
+    seenEnv = opts.env;
+    cb(null, JSON.stringify({ status: 'SUCCESS', response: '排查插件中文标题问题' }), '');
+  };
+  const childEnv = daemon.buildAgyChildEnv({}, 'http://127.0.0.1:7897');
+  const res = await daemon.generateZhTitleWithAgy({
+    englishTitle: 'Plugin Chinese Title Issue',
+    firstUserPrompt: '插件的中文标题问题',
+    agyBin: '/fake/agy',
+    model: 'gemini-4-hydrogen-low',
+    execFileFn,
+    childEnv
+  });
+  assert.equal(res.ok, true);
+  assert.equal(seenEnv.HTTPS_PROXY, 'http://127.0.0.1:7897');
+});
