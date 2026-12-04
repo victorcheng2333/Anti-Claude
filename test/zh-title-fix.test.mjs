@@ -116,8 +116,149 @@ test('buildZhTitlePrompt includes English title and optional Chinese user messag
 test('zhTitleFix defaults on while daemon enforces serial rate-paced small batches', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(REPO, 'user', 'config.json'), 'utf8'));
   assert.equal(cfg.modules.claudeUxZhTitleFix, true, 'auto title-fix defaults to on in user/config.json');
+  assert.equal(daemon.DEFAULT_TITLE_FIX_MODEL, 'gemini-4-hydrogen-low');
   assert.equal(daemon.MAX_TITLE_FIX_CONCURRENCY, 1, 'daemon runs agy title rewrites serially');
   assert.ok(daemon.TITLE_FIX_MIN_GAP_MS >= 2500, 'daemon enforces minimum cooldown between consecutive agy calls');
   assert.equal(daemon.TITLE_FIX_BATCH_DEFAULT_LIMIT, 15, 'batch scan defaults to small 15-item batch');
   assert.equal(daemon.TITLE_FIX_BATCH_MAX_LIMIT, 20, 'batch scan caps at 20 items per run');
+});
+
+test('parseAgyModelsOutput strips spinner and ANSI codes and extracts model IDs', () => {
+  const raw =
+    '\r⠋ Fetching available models...\r⠙ Fetching available models...\r\x1b[32mgemini-4-neon-high\x1b[0m             Gemini 4 Neon (High)\n' +
+    'gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n' +
+    'gemini-pro-orchestrator-neon   Orchestrator (Neon)\n' +
+    'claude-opus-5-5-high           Claude Opus 5.5 (High)\n' +
+    'gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n';
+  assert.deepEqual(daemon.parseAgyModelsOutput(raw), [
+    'gemini-4-neon-high',
+    'gemini-4-hydrogen-low',
+    'gemini-pro-orchestrator-neon',
+    'claude-opus-5-5-high'
+  ]);
+});
+
+test('pickLightweightTitleModel prioritizes lightweight low-effort models and excludes orchestrators/failed IDs', () => {
+  const models = [
+    'gemini-pro-orchestrator-neon',
+    'claude-opus-5-5-low',
+    'gemini-4-neon-high',
+    'gemini-4-carbon-low',
+    'gemini-4-hydrogen-medium',
+    'gemini-4-hydrogen-low',
+    'claude-sonnet-5-5-low'
+  ];
+  assert.equal(daemon.pickLightweightTitleModel(models), 'gemini-4-hydrogen-low');
+  assert.equal(daemon.pickLightweightTitleModel(models, ['gemini-4-hydrogen-low']), 'gemini-4-hydrogen-medium');
+  assert.equal(
+    daemon.pickLightweightTitleModel(models, ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium']),
+    'gemini-4-carbon-low'
+  );
+  assert.equal(
+    daemon.pickLightweightTitleModel(['gemini-pro-orchestrator-neon', 'claude-opus-5-5-high', 'claude-sonnet-5-5-low']),
+    'claude-sonnet-5-5-low'
+  );
+  assert.equal(daemon.pickLightweightTitleModel([], ['gemini-4-hydrogen-low']), null);
+});
+
+test('isInvalidAgyModelError and extractAgyErrorSummary identify model selection errors cleanly', () => {
+  const stderr =
+    'error: invalid model selection (--model "gemini-3.8-flash-low" --effort ""): model gemini-3.8-flash-low is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Hydrogen (Low)\n';
+  const stdout = JSON.stringify({
+    status: 'ERROR',
+    response: '',
+    error: 'invalid model selection (--model "gemini-3.8-flash-low"): model gemini-3.8-flash-low is not recognized as a known model\nAvailable models:'
+  });
+  assert.equal(daemon.isInvalidAgyModelError(stderr), true);
+  assert.equal(daemon.isInvalidAgyModelError('network timeout'), false);
+  assert.match(daemon.extractAgyErrorSummary(stdout, stderr, null), /^invalid model selection/);
+  assert.equal(daemon.extractAgyErrorSummary('', '\x1b[31mboom line 1\x1b[0m\nline 2', null), 'boom line 1');
+});
+
+test('generateZhTitleWithAgy falls back to discovered lightweight model when preferred model is invalid', async () => {
+  const seenModels = [];
+  const execFileFn = (_bin, args, _opts, cb) => {
+    const idx = args.indexOf('--model');
+    const selected = idx >= 0 ? args[idx + 1] : '';
+    seenModels.push(selected);
+    if (selected === 'gemini-3.8-flash-low') {
+      const err = new Error('exit 1');
+      cb(
+        err,
+        JSON.stringify({ status: 'ERROR', error: 'invalid model selection: model gemini-3.8-flash-low is not recognized as a known model' }),
+        'error: invalid model selection'
+      );
+      return;
+    }
+    cb(null, JSON.stringify({ status: 'SUCCESS', response: '修复中文标题问题' }), '');
+  };
+  const listModelsFn = async () => ['gemini-4-neon-high', 'gemini-4-hydrogen-low', 'claude-opus-5-5-low'];
+
+  const res = await daemon.generateZhTitleWithAgy({
+    englishTitle: 'Fix Chinese Title Error',
+    firstUserPrompt: '标题中文好像有点问题',
+    agyBin: '/fake/agy',
+    model: 'gemini-3.8-flash-low',
+    execFileFn,
+    listModelsFn
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.title, '修复中文标题问题');
+  assert.equal(res.model, 'gemini-4-hydrogen-low');
+  assert.deepEqual(seenModels, ['gemini-3.8-flash-low', 'gemini-4-hydrogen-low']);
+});
+
+test('generateZhTitleWithAgy falls back to agy default model when model list is empty', async () => {
+  const seenModels = [];
+  const execFileFn = (_bin, args, _opts, cb) => {
+    const idx = args.indexOf('--model');
+    const selected = idx >= 0 ? args[idx + 1] : '';
+    seenModels.push(selected);
+    if (selected) {
+      const err = new Error('exit 1');
+      cb(err, '', 'error: invalid model selection: not recognized as a known model');
+      return;
+    }
+    cb(null, JSON.stringify({ status: 'SUCCESS', response: '排查标题纠偏失败' }), '');
+  };
+
+  const res = await daemon.generateZhTitleWithAgy({
+    englishTitle: 'Fix Chinese Title Error',
+    firstUserPrompt: '标题中文好像有点问题',
+    agyBin: '/fake/agy',
+    model: 'retired-model-low',
+    execFileFn,
+    listModelsFn: async () => []
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.title, '排查标题纠偏失败');
+  assert.equal(res.model, '');
+  assert.deepEqual(seenModels, ['retired-model-low', '']);
+});
+
+test('generateZhTitleWithAgy returns failure and detail directly on non-model errors', async () => {
+  let listCalled = false;
+  const execFileFn = (_bin, _args, _opts, cb) => {
+    const err = new Error('exit 1');
+    cb(err, '', 'authentication required: please sign in');
+  };
+
+  const res = await daemon.generateZhTitleWithAgy({
+    englishTitle: 'Fix Chinese Title Error',
+    firstUserPrompt: '标题中文好像有点问题',
+    agyBin: '/fake/agy',
+    model: 'gemini-4-hydrogen-low',
+    execFileFn,
+    listModelsFn: async () => {
+      listCalled = true;
+      return ['gemini-4-carbon-low'];
+    }
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'agy_exec_failed');
+  assert.match(res.detail, /authentication required/);
+  assert.equal(listCalled, false);
 });

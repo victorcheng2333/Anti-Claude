@@ -6858,7 +6858,7 @@
     const res = await window.__agProjectCall(
       'fixConversationTitle',
       { conversationId: id, currentTitle: expectedTitle, force },
-      35000
+      45000
     );
     if (disposed) return { ok: false, error: 'disposed' };
     if (res && res.ok && res.status === 'fixed' && res.title) {

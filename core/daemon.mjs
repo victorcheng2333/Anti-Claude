@@ -3323,6 +3323,7 @@ function getSafePluginDocRoots(configDir = path.join(HOME, '.gemini', 'config'))
   return roots;
 }
 
+export const DEFAULT_TITLE_FIX_MODEL = 'gemini-4-hydrogen-low';
 const HAN_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/u;
 const TITLE_FIX_PLACEHOLDERS = new Set(['new conversation', 'untitled conversation']);
 export const MAX_TITLE_FIX_CONCURRENCY = 1;
@@ -3333,6 +3334,8 @@ const titleFixInFlight = new Map();
 const titleFixQueue = [];
 let titleFixActive = 0;
 let lastTitleFixEndedAt = 0;
+let cachedTitleFixModel = undefined;
+let cachedTitleFixModelBin = '';
 
 export function hasHanChars(text) {
   return HAN_CHAR_RE.test(String(text || ''));
@@ -3496,41 +3499,143 @@ export function sanitizeGeneratedZhTitle(raw) {
   return hasHanChars(title) ? title : null;
 }
 
-export async function generateZhTitleWithAgy({
-  englishTitle,
-  firstUserPrompt = '',
-  agyBin = resolveAgyBinaryPath(),
-  timeoutMs = 25000
-} = {}) {
-  if (!agyBin) return { ok: false, error: 'agy_not_found' };
-  const prompt = buildZhTitlePrompt(englishTitle, firstUserPrompt);
-  const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-title-'));
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+export function parseAgyModelsOutput(raw) {
+  const cleaned = String(raw || '').replace(ANSI_ESCAPE_RE, '');
+  const lines = cleaned.split(/\r?\n/);
+  const result = [];
+  const seen = new Set();
+  for (const rawLine of lines) {
+    const segments = rawLine.split('\r');
+    for (const seg of segments) {
+      const m = seg.match(/^\s*([a-z0-9][a-z0-9._-]{2,})\s+\S/i);
+      if (!m) continue;
+      const id = m[1].trim();
+      const lower = id.toLowerCase();
+      if (lower === 'available' || lower === 'fetching' || lower === 'error' || lower === 'usage') continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+export function pickLightweightTitleModel(modelIds, exclude = []) {
+  const excludeSet = new Set(Array.from(exclude || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean));
+  const candidates = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(modelIds) ? modelIds : []) {
+    const id = String(raw || '').trim();
+    if (!id) continue;
+    const low = id.toLowerCase();
+    if (excludeSet.has(low) || seen.has(low)) continue;
+    seen.add(low);
+    candidates.push(id);
+  }
+  if (candidates.length === 0) return null;
+  const nonOrch = candidates.filter((id) => !/(?:^|-)orchestrator(?:$|-)/i.test(id));
+  const pool = nonOrch.length > 0 ? nonOrch : candidates;
+
+  const scoreModel = (id) => {
+    const s = id.toLowerCase();
+    const isLow = /(?:^|-)low$/i.test(s);
+    const isMed = /(?:^|-)medium$/i.test(s);
+    const isHigh = /(?:^|-)high$/i.test(s);
+    const isXHigh = /(?:^|-)xhigh$/i.test(s);
+    const isHydrogen = /hydrogen/.test(s);
+    const isFastFamily = /(?:^|[-_.])(?:flash|lite|mini|haiku)(?:$|[-_.])/.test(s);
+    const isCarbon = /carbon/.test(s);
+    const isGemini = /gemini/.test(s);
+    const isSonnet = /sonnet/.test(s);
+    const isOpus = /opus/.test(s);
+
+    if (isHydrogen && isLow) return 1000;
+    if (isFastFamily && isLow) return 950;
+    if (isHydrogen) return isMed ? 900 : 880;
+    if (isFastFamily) return isMed ? 860 : 840;
+    if (isCarbon && isLow) return 800;
+    if (isGemini && isLow) return 750;
+    if (isSonnet && isLow) return 700;
+    if (isLow && !isOpus) return 650;
+
+    let score = 300;
+    if (isGemini) score += 80;
+    else if (isSonnet) score += 50;
+    else if (isOpus) score -= 50;
+
+    if (isLow) score += 40;
+    else if (isMed) score += 30;
+    else if (isHigh) score += 15;
+    else if (isXHigh) score += 5;
+    return score;
+  };
+
+  let best = pool[0];
+  let bestScore = scoreModel(best);
+  for (let i = 1; i < pool.length; i++) {
+    const sc = scoreModel(pool[i]);
+    if (sc > bestScore) {
+      best = pool[i];
+      bestScore = sc;
+    }
+  }
+  return best;
+}
+
+export function isInvalidAgyModelError(text) {
+  return /invalid model selection|not recognized as a known model/i.test(String(text || ''));
+}
+
+function parseAgyJsonPayload(stdout) {
+  const trimmed = String(stdout || '').trim();
+  if (!trimmed) return null;
   try {
-    const args = [
-      `--gemini_dir=${isoDir}`,
-      '--model',
-      'gemini-3.8-flash-low',
-      '--output-format',
-      'json',
-      '--disable-slash-commands',
-      '--print-timeout',
-      '20s',
-      '--print',
-      prompt
-    ];
+    return JSON.parse(trimmed);
+  } catch {
+    const lines = trimmed.split(/\r?\n/).reverse();
+    for (const line of lines) {
+      const t = line.trim();
+      if (t.startsWith('{') && t.endsWith('}')) {
+        try {
+          return JSON.parse(t);
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+export function extractAgyErrorSummary(stdout, stderr, err) {
+  const parsed = parseAgyJsonPayload(stdout);
+  if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+    const firstLine = parsed.error.replace(ANSI_ESCAPE_RE, '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+    if (firstLine) return firstLine.slice(0, 240);
+  }
+  const errOut = String(stderr || '').replace(ANSI_ESCAPE_RE, '');
+  const stderrLine = errOut.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+  if (stderrLine) return stderrLine.slice(0, 240);
+  const msg = String(err?.message || '').replace(ANSI_ESCAPE_RE, '');
+  const msgLine = msg.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+  return msgLine ? msgLine.slice(0, 240) : '';
+}
+
+async function listAgyModels(agyBin, timeoutMs = 15000, execFileFn = execFile) {
+  if (!agyBin) return [];
+  try {
     const { stdout } = await new Promise((resolve, reject) => {
-      execFile(
+      execFileFn(
         agyBin,
-        args,
+        ['models'],
         {
-          cwd: isoDir,
           env: {
             ...process.env,
             AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
             NO_COLOR: '1'
           },
           timeout: timeoutMs,
-          maxBuffer: 512 * 1024
+          maxBuffer: 256 * 1024
         },
         (err, out, stderr) => {
           if (err) {
@@ -3543,38 +3648,165 @@ export async function generateZhTitleWithAgy({
         }
       );
     });
-    const trimmed = String(stdout || '').trim();
-    let parsed = null;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      const lines = trimmed.split(/\r?\n/).reverse();
-      for (const line of lines) {
-        const t = line.trim();
-        if (t.startsWith('{') && t.endsWith('}')) {
-          try {
-            parsed = JSON.parse(t);
-            break;
-          } catch {}
-        }
-      }
-    }
-    if (!parsed || parsed.status !== 'SUCCESS') {
-      return { ok: false, error: 'agy_failed' };
-    }
-    const title = sanitizeGeneratedZhTitle(parsed.response);
-    if (!title) return { ok: false, error: 'invalid_title_output' };
-    return { ok: true, title };
-  } catch (err) {
-    if (err && (err.killed || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT')) {
-      return { ok: false, error: 'agy_timeout' };
-    }
-    return { ok: false, error: 'agy_exec_failed' };
-  } finally {
-    try {
-      fs.rmSync(isoDir, { recursive: true, force: true });
-    } catch {}
+    return parseAgyModelsOutput(stdout);
+  } catch {
+    return [];
   }
+}
+
+function resolveInitialTitleFixModel(agyBin) {
+  const envModel = String(process.env.ANTI_CLAUDE_TITLE_MODEL || '').trim();
+  if (envModel) return envModel;
+  if (cachedTitleFixModel !== undefined && cachedTitleFixModelBin === agyBin) {
+    return cachedTitleFixModel;
+  }
+  return DEFAULT_TITLE_FIX_MODEL;
+}
+
+export async function generateZhTitleWithAgy({
+  englishTitle,
+  firstUserPrompt = '',
+  agyBin = resolveAgyBinaryPath(),
+  model,
+  timeoutMs = 35000,
+  printTimeoutSec = 30,
+  execFileFn = execFile,
+  listModelsFn
+} = {}) {
+  if (!agyBin) return { ok: false, error: 'agy_not_found' };
+  const prompt = buildZhTitlePrompt(englishTitle, firstUserPrompt);
+  const hasExplicitModel = typeof model === 'string';
+  const initialModel = hasExplicitModel ? model.trim() : resolveInitialTitleFixModel(agyBin);
+  const getModels = typeof listModelsFn === 'function' ? listModelsFn : (bin) => listAgyModels(bin, 15000, execFileFn);
+
+  const runAgyOnce = async (selectedModel) => {
+    const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anti-claude-title-'));
+    try {
+      const args = [`--gemini_dir=${isoDir}`];
+      if (selectedModel) {
+        args.push('--model', selectedModel);
+      }
+      args.push(
+        '--output-format',
+        'json',
+        '--disable-slash-commands',
+        '--print-timeout',
+        `${printTimeoutSec}s`,
+        '--print',
+        prompt
+      );
+      const { stdout, stderr } = await new Promise((resolve, reject) => {
+        execFileFn(
+          agyBin,
+          args,
+          {
+            cwd: isoDir,
+            env: {
+              ...process.env,
+              AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+              NO_COLOR: '1'
+            },
+            timeout: timeoutMs,
+            maxBuffer: 512 * 1024
+          },
+          (err, out, errOut) => {
+            if (err) {
+              err.stdout = out;
+              err.stderr = errOut;
+              reject(err);
+              return;
+            }
+            resolve({ stdout: String(out || ''), stderr: String(errOut || '') });
+          }
+        );
+      });
+      const parsed = parseAgyJsonPayload(stdout);
+      if (!parsed || parsed.status !== 'SUCCESS') {
+        const detail = extractAgyErrorSummary(stdout, stderr, null);
+        const combined = `${detail}\n${stderr}\n${stdout}`;
+        return {
+          ok: false,
+          error: 'agy_failed',
+          detail,
+          invalidModel: isInvalidAgyModelError(combined),
+          model: selectedModel
+        };
+      }
+      const title = sanitizeGeneratedZhTitle(parsed.response);
+      if (!title) {
+        return { ok: false, error: 'invalid_title_output', detail: '', invalidModel: false, model: selectedModel };
+      }
+      return { ok: true, title, model: selectedModel };
+    } catch (err) {
+      const stdout = String(err?.stdout || '');
+      const stderr = String(err?.stderr || '');
+      const detail = extractAgyErrorSummary(stdout, stderr, err);
+      if (err && (err.killed || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT')) {
+        return { ok: false, error: 'agy_timeout', detail, invalidModel: false, model: selectedModel };
+      }
+      const combined = `${detail}\n${stderr}\n${stdout}`;
+      return {
+        ok: false,
+        error: 'agy_exec_failed',
+        detail,
+        invalidModel: isInvalidAgyModelError(combined),
+        model: selectedModel
+      };
+    } finally {
+      try {
+        fs.rmSync(isoDir, { recursive: true, force: true });
+      } catch {}
+    }
+  };
+
+  let lastRes = await runAgyOnce(initialModel);
+  if (lastRes.ok) {
+    if (!hasExplicitModel && !String(process.env.ANTI_CLAUDE_TITLE_MODEL || '').trim()) {
+      cachedTitleFixModel = initialModel;
+      cachedTitleFixModelBin = agyBin;
+    }
+    return { ok: true, title: lastRes.title, model: lastRes.model };
+  }
+
+  if (lastRes.invalidModel && initialModel) {
+    const available = await Promise.resolve(getModels(agyBin)).catch(() => []);
+    const fallbackModel = pickLightweightTitleModel(available, [initialModel]);
+    if (fallbackModel) {
+      const retryRes = await runAgyOnce(fallbackModel);
+      if (retryRes.ok) {
+        if (!hasExplicitModel) {
+          cachedTitleFixModel = fallbackModel;
+          cachedTitleFixModelBin = agyBin;
+        }
+        console.log(`[Anti-Claude Daemon] zhTitleFix model "${initialModel}" unavailable; switched to "${fallbackModel}"`);
+        return { ok: true, title: retryRes.title, model: retryRes.model };
+      }
+      lastRes = retryRes;
+    }
+
+    if (!fallbackModel || lastRes.invalidModel) {
+      const defaultRes = await runAgyOnce('');
+      if (defaultRes.ok) {
+        if (!hasExplicitModel) {
+          cachedTitleFixModel = '';
+          cachedTitleFixModelBin = agyBin;
+        }
+        console.log(`[Anti-Claude Daemon] zhTitleFix model "${initialModel}" unavailable; fell back to agy default model`);
+        return { ok: true, title: defaultRes.title, model: defaultRes.model };
+      }
+      lastRes = defaultRes;
+    }
+  }
+
+  const detailSuffix = lastRes.detail ? `: ${lastRes.detail}` : '';
+  console.warn(
+    `[Anti-Claude Daemon] zhTitleFix failed (error=${lastRes.error}, model=${lastRes.model || 'default'})${detailSuffix}`
+  );
+  return {
+    ok: false,
+    error: lastRes.error,
+    ...(lastRes.detail ? { detail: lastRes.detail } : {})
+  };
 }
 
 function loadTitleFixLedger() {
@@ -3699,6 +3931,7 @@ async function handleFixConversationTitleRpc(payload, conversationsDir) {
         sourceTitle: currentTitle,
         status: 'failed',
         error: res.error,
+        ...(res.detail ? { detail: String(res.detail).slice(0, 200) } : {}),
         updatedAt: Date.now()
       });
     }
