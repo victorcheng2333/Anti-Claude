@@ -2097,22 +2097,27 @@ test('quick Recents popover: mounts Projects header clock trigger, filters by ti
   sb.appendChild(h.doc.createElement('span'));
   await settle(h);
 
-  /* 1. Pure sidebar tree & nav stay minimal; only Projects header clock trigger mounts safely as last child */
+  /* 1. Pure sidebar tree & nav stay minimal; Projects header clock trigger mounts safely as last child of header bar */
   assert.equal(h.doc.getElementById('ag-claude-recent-section'), null, 'keeps inline sidebar tree clean');
   assert.equal(h.doc.getElementById('ag-recents-nav-btn'), null, 'does not add extra nav row in top sidebar navigation');
-  const hdrBtn = h.doc.querySelector('.actions > .ag-recents-hdr-btn');
-  assert.ok(hdrBtn, 'mounts Projects header clock trigger');
-  assert.equal(hdrBtn, h.doc.querySelector('.actions').lastElementChild, 'appends header trigger safely at end of React actions container');
+  const hdrBar = h.doc.querySelector('.group\\/section-header');
+  const hdrBtn = hdrBar.querySelector(':scope > .ag-recents-hdr-btn');
+  assert.ok(hdrBtn, 'mounts Projects header clock trigger beside Projects title');
+  assert.equal(hdrBtn, hdrBar.lastElementChild, 'appends header trigger safely at end of React header bar');
 
-  /* Mock visible rect on header trigger so anchored placement works in JSDOM */
-  hdrBtn.getBoundingClientRect = () => ({ left: 180, right: 202, top: 210, bottom: 232, width: 22, height: 22 });
+  /* Mock visible rects so dropdown anchors directly below the Projects heading, left-aligned with the heading bar */
+  h.doc.querySelector('.bg-sidebar').getBoundingClientRect = () => ({ left: 0, right: 248, top: 0, bottom: 800, width: 248, height: 800 });
+  hdrBar.getBoundingClientRect = () => ({ left: 12, right: 236, top: 210, bottom: 230, width: 224, height: 20 });
+  hdrBtn.getBoundingClientRect = () => ({ left: 68, right: 88, top: 210, bottom: 230, width: 20, height: 20 });
 
-  /* 2. Clicking Projects header trigger opens anchored popover; sorts pending > running > pure chronological */
+  /* 2. Clicking Projects header trigger opens dropdown directly beneath heading; sorts pending > running > pure chronological */
   hdrBtn.click();
   await settle(h, 40);
   const pop = h.doc.getElementById('ag-recents-popover');
   assert.ok(pop && pop.getAttribute('data-open') === 'true', 'opens Recents popover on header clock click');
-  assert.equal(pop.getAttribute('data-placement'), 'anchored');
+  assert.equal(pop.getAttribute('data-placement'), 'dropdown');
+  assert.equal(pop.style.left, '12px', 'left-aligns dropdown with the Projects heading bar');
+  assert.equal(pop.style.top, '236px', 'drops directly beneath the Projects clock trigger');
   assert.equal(hdrBtn.getAttribute('aria-expanded'), 'true');
   assert.deepEqual(
     Array.from(pop.querySelectorAll('.ag-rp-item')).map((el) => el.getAttribute('data-ag-rp-id')),

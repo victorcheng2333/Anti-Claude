@@ -5342,7 +5342,7 @@
   const RECENT_HOVER_CLOCK_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" class="ag-rhc-ico"><path d="M618.92-298.92l42.15-42.15L510-492.16V-680H450v212.15L618.92-298.92ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.21t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-480Zm0,320q133,0 226.5-93.5T800-480T706.5-706.5T480-800T253.5-706.5T160-480t93.5,226.5T480-160Z"/></svg>';
   const RECENTS_HDR_CLOCK_SVG =
-    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.4"/></svg>';
+    '<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.4"/></svg>';
   const RECENTS_SEARCH_SVG =
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.6"/><path d="M10.7 10.7L13.6 13.6"/></svg>';
 
@@ -8062,22 +8062,41 @@
     if (!pop) return;
     const vw = window.innerWidth || 1200;
     const vh = window.innerHeight || 800;
-    const popW = Math.min(320, Math.max(240, vw - 24));
-    const popH = Math.min(pop.offsetHeight || 340, Math.round(vh * 0.72));
     const rect = isVisibleAnchorRect(anchorEl);
     if (rect) {
-      let left = rect.right + 10;
-      if (left + popW > vw - 12) {
-        left = Math.max(12, rect.left - popW - 10);
+      /* Mouse click on Projects clock: drop directly below the heading, aligned to heading/sidebar left edge */
+      const hdrBar = (anchorEl && anchorEl.closest && anchorEl.closest('.group\\/section-header')) || null;
+      const barRect = isVisibleAnchorRect(hdrBar);
+      const sbHost =
+        (anchorEl &&
+          anchorEl.closest &&
+          (anchorEl.closest('.bg-sidebar') || anchorEl.closest('[data-testid="conversation-list-sidebar"]'))) ||
+        null;
+      const sbRect = isVisibleAnchorRect(sbHost);
+      const targetW = sbRect
+        ? Math.min(320, Math.max(288, Math.round(sbRect.width - 16)))
+        : 300;
+      const popW = Math.min(targetW, Math.max(240, vw - 24));
+      const popH = Math.min(pop.offsetHeight || 340, Math.round(vh * 0.68));
+      const rawLeft = barRect ? barRect.left : sbRect ? sbRect.left + 8 : rect.left;
+      const left = Math.min(Math.max(8, rawLeft), Math.max(8, vw - popW - 12));
+      let top = rect.bottom + 6;
+      if (top + popH > vh - 12 && rect.top - popH - 6 >= 12) {
+        top = rect.top - popH - 6;
+      } else {
+        top = Math.min(Math.max(12, top), Math.max(12, vh - popH - 12));
       }
-      const top = Math.min(Math.max(12, rect.top - 6), Math.max(12, vh - popH - 12));
-      pop.setAttribute('data-placement', 'anchored');
+      pop.setAttribute('data-placement', 'dropdown');
+      pop.style.width = `${popW}px`;
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
     } else {
+      /* Keyboard shortcut (⌘J / Ctrl+J): centered command-palette style right in user's main gaze */
+      const popW = Math.min(380, Math.max(260, vw - 24));
       const left = Math.max(12, Math.round((vw - popW) / 2));
       const top = Math.max(48, Math.round(vh * 0.16));
       pop.setAttribute('data-placement', 'centered');
+      pop.style.width = `${popW}px`;
       pop.style.left = `${left}px`;
       pop.style.top = `${top}px`;
     }
@@ -8158,9 +8177,8 @@
         closeRecentsPopover({ restoreFocus: true });
         return;
       }
-      const hdrBtn = document.querySelector('.ag-recents-hdr-btn');
-      const visibleAnchor = isVisibleAnchorRect(hdrBtn) ? hdrBtn : null;
-      openRecentsPopover(visibleAnchor);
+      /* Keyboard shortcut always opens centered in the main gaze (Spotlight/Raycast posture) */
+      openRecentsPopover(null);
     }
   }
   document.addEventListener('keydown', onRecentsPopoverGlobalKeyDown, true);
@@ -8177,7 +8195,7 @@
     const kbdText = IS_MAC_HOST ? '⌘J' : 'Ctrl+J';
     const tipText = `${labelText} (${kbdText})`;
 
-    /* Minimal clock icon on native Projects section header (appended at end + CSS order:-1 for React safety) */
+    /* Minimal clock icon beside the native Projects heading (appended at end of header bar + CSS order:1 for React safety) */
     const keptHdrBtns = new Set();
     const sb = sidebarEl || document.querySelector('[data-testid="conversation-list-sidebar"]');
     if (sb && !FEAT.hideSidebarProjects) {
@@ -8186,11 +8204,6 @@
         if (!isProjectsSectionHeader(secHdr)) continue;
         const bar = secHdr.querySelector('.group\\/section-header') || secHdr.firstElementChild;
         if (!bar) continue;
-        const nativeActBtn = bar.querySelector('[data-testid="sidebar-add-project-button"], button[aria-label="Display Options"]');
-        const actHost =
-          nativeActBtn && nativeActBtn.parentElement && nativeActBtn.parentElement !== bar && bar.contains(nativeActBtn.parentElement)
-            ? nativeActBtn.parentElement
-            : bar;
         let hdrBtn = bar.querySelector('.ag-recents-hdr-btn');
         if (!hdrBtn) {
           hdrBtn = document.createElement('button');
@@ -8211,8 +8224,8 @@
           hdrBtn.setAttribute('title', tipText);
           hdrBtn.setAttribute('aria-label', tipText);
         }
-        if (hdrBtn.parentElement !== actHost) {
-          actHost.appendChild(hdrBtn);
+        if (hdrBtn.parentElement !== bar) {
+          bar.appendChild(hdrBtn);
         }
         keptHdrBtns.add(hdrBtn);
       }
@@ -9530,8 +9543,8 @@
           'recentsPopover',
           '最近对话快切弹层 (⌘J)',
           'Quick Recents Popover (⌘J)',
-          '保持原生纯项目树不变，在 Projects 标题栏右侧提供极简时钟入口，支持实时搜索与 ⌘J / Ctrl+J 快捷键秒切',
-          'Keeps the native per-project sidebar untouched while adding a minimal clock trigger on the Projects header with instant search and ⌘J / Ctrl+J quick switch'
+          '保持原生纯项目树不变，在 Projects 标题旁提供极简时钟入口，支持实时搜索与 ⌘J / Ctrl+J 快捷键秒切',
+          'Keeps the native per-project sidebar untouched while adding a minimal clock trigger beside the Projects title with instant search and ⌘J / Ctrl+J quick switch'
         ],
         [
           'claudeUxRecentSection',

@@ -3548,8 +3548,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-folder-status-popover 
 
 /* ==========================================================================
  * Quick Recents Popover (`#ag-recents-popover`) & Projects Header Clock Trigger
- * - Trigger: minimal clock icon on Projects header (`.ag-recents-hdr-btn`, order:-1 for React safety)
- * - Hides native Display Options button so Projects header stays a clean 2-icon pair ([Recents] [New Project])
+ * - Trigger: minimal clock icon beside Projects title (appended at end of header bar + CSS order:1 for React safety)
+ * - Hides native Display Options button so Projects header stays clean ([Projects 🕒] ... [New Project])
  * ========================================================================== */
 [data-testid="section-header"] .group\/section-header button[aria-label="Display Options" i],
 [data-testid="section-header"] .group\/section-header button[aria-label="显示选项"],
@@ -3557,13 +3557,28 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-folder-status-popover 
   display: none !important;
 }
 
+[data-testid="section-header"] .group\/section-header:has(> .ag-recents-hdr-btn) > h2 {
+  flex: 0 0 auto !important;
+  order: 0 !important;
+}
+
+[data-testid="section-header"] .group\/section-header:has(> .ag-recents-hdr-btn) > .ag-claude-section-badges {
+  order: 2 !important;
+}
+
+[data-testid="section-header"] .group\/section-header:has(> .ag-recents-hdr-btn) > :not(h2):not(.ag-recents-hdr-btn):not(.ag-claude-section-badges) {
+  order: 3 !important;
+}
+
 .ag-recents-hdr-btn {
-  order: -1 !important;
-  width: 22px !important;
-  height: 22px !important;
+  order: 1 !important;
+  margin-left: 3px !important;
+  margin-right: auto !important;
+  width: 20px !important;
+  height: 20px !important;
   padding: 0 !important;
   border: none !important;
-  border-radius: 6px !important;
+  border-radius: 5px !important;
   background: transparent !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -3596,22 +3611,27 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-recents-hdr-btn[aria-e
 #ag-recents-popover {
   position: fixed !important;
   z-index: 7150 !important;
-  width: 320px !important;
+  width: 300px;
   max-width: calc(100vw - 24px) !important;
-  max-height: min(460px, 72vh) !important;
+  max-height: min(440px, 68vh) !important;
   display: flex !important;
   flex-direction: column !important;
   padding: 6px !important;
   border-radius: 12px !important;
   font-family: var(--font-sans) !important;
+  transform-origin: top left !important;
   transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease !important;
+}
+
+#ag-recents-popover[data-placement="centered"] {
+  transform-origin: top center !important;
 }
 
 #ag-recents-popover[data-open="false"] {
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
-  transform: translateX(-4px) scale(0.985) !important;
+  transform: translateY(-4px) scale(0.985) !important;
 }
 
 #ag-recents-popover[data-open="false"][data-placement="centered"] {
