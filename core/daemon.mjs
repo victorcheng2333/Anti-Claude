@@ -441,6 +441,29 @@ function hasRecentConversationWalActivity(conversationsDir, withinMs = 15000) {
  * checking both lock release and replacement processes across bounded retries so delayed lock
  * cleanup (e.g. ~900ms) never leaves the app closed.
  */
+export function evaluateMacLaunchArgs(cmd, mainBin, requiredArgs = []) {
+  const rest = String(cmd || '').slice(String(mainBin || '').length).trim();
+  const tokens = rest ? rest.split(/\s+/).filter(Boolean) : [];
+  const hasCdp = tokens.some((tok) => /^--remote-debugging-port(?:=|$)/.test(tok));
+  const normalizedRequired = Array.isArray(requiredArgs)
+    ? requiredArgs.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const missingRequiredArgs = [];
+  for (const req of normalizedRequired) {
+    const matched =
+      req.startsWith('--') && !req.includes('=')
+        ? tokens.some((tok) => tok === req || tok.startsWith(`${req}=`))
+        : tokens.some((tok) => tok === req);
+    if (!matched) missingRequiredArgs.push(req);
+  }
+  return {
+    hasCdp,
+    missingRequiredArgs,
+    hasAllRequiredArgs: hasCdp && missingRequiredArgs.length === 0,
+    tokens
+  };
+}
+
 export function resolveMacRelaunchPlan({
   appBundle,
   extraArgs = [],
@@ -533,6 +556,39 @@ export async function waitForMacRelaunchReady({
   }
 }
 
+export async function waitForMacPostOpenVerify({
+  listMainProcs,
+  nowFn = () => Date.now(),
+  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+  timeoutMs = 4500,
+  pollMs = 250
+} = {}) {
+  const deadline = nowFn() + timeoutMs;
+  while (true) {
+    const procs = await listMainProcs();
+    if (Array.isArray(procs) && procs.length > 0) {
+      const okProc = procs.find((p) => (typeof p?.hasAllRequiredArgs === 'boolean' ? p.hasAllRequiredArgs : Boolean(p?.hasCdp)));
+      if (okProc) {
+        return { verified: true, pid: okProc.pid };
+      }
+      const badProc = procs.find((p) => Number(p?.age) >= 1);
+      if (badProc) {
+        return {
+          verified: false,
+          reason: 'missing_required_args',
+          pid: badProc.pid,
+          missingRequiredArgs: Array.isArray(badProc.missingRequiredArgs) ? badProc.missingRequiredArgs : [],
+          hasCdp: Boolean(badProc.hasCdp)
+        };
+      }
+    }
+    if (nowFn() >= deadline) {
+      return { verified: false, reason: 'launch_timeout' };
+    }
+    await sleepFn(pollMs);
+  }
+}
+
 /**
  * Antigravity 2.33.0+ stopped appending `--remote-debugging-port=0` by default in C++.
  * Modifying `/Applications/Antigravity.app` breaks Google's Developer ID code signature
@@ -611,11 +667,17 @@ function startMacCdpBootstrap() {
         const mainBin = path.join(appBundle, 'Contents', 'MacOS', 'Antigravity');
         if (cmd === mainBin || cmd.startsWith(mainBin + ' ')) {
           const argInfo = parseLaunchExtraArgs(cmd, mainBin);
+          const evalInfo = evaluateMacLaunchArgs(cmd, mainBin, activeConfig.macRelaunchRequiredArgs);
+          const summaryTokens = evalInfo.tokens.filter((tok) => !/^-psn_/.test(tok));
+          const rawArgsSummary = summaryTokens.join(' ').slice(0, 160);
           list.push({
             pid,
             age,
             appBundle,
-            hasCdp: cmd.includes('--remote-debugging-port'),
+            hasCdp: evalInfo.hasCdp,
+            missingRequiredArgs: evalInfo.missingRequiredArgs,
+            hasAllRequiredArgs: evalInfo.hasAllRequiredArgs,
+            rawArgsSummary,
             ...argInfo
           });
           break;
@@ -696,6 +758,25 @@ function startMacCdpBootstrap() {
         execFile('/usr/bin/open', plan.attempts[i], { timeout: 10000 }, (e) => resolve(e || null));
       });
       if (!err) {
+        const verify = await waitForMacPostOpenVerify({
+          listMainProcs: queryMainProcs,
+          timeoutMs: plan.useCustomLauncher ? 4500 : 3000
+        });
+        if (!verify.verified) {
+          if (verify.reason === 'missing_required_args') {
+            const missingLabel = [
+              ...(verify.hasCdp ? [] : ['--remote-debugging-port']),
+              ...(verify.missingRequiredArgs || [])
+            ].join(',');
+            console.warn(
+              `[Anti-Claude Daemon] Post-relaunch PID ${verify.pid} still missing required args (${missingLabel || 'unknown'})`
+            );
+          } else {
+            console.warn(
+              `[Anti-Claude Daemon] Post-relaunch verify timed out for ${plan.targetApp} (reason=${verify.reason})`
+            );
+          }
+        }
         waitPortAndSync(plan.waitTries);
         return true;
       }
@@ -745,7 +826,7 @@ function startMacCdpBootstrap() {
 
   const computeNextDelay = (procs) => {
     if (!activeConfig.enabled || attachedTargets.size > 0) return 15000;
-    if (procs.some((p) => p.hasCdp)) return 6000;
+    if (procs.some((p) => p.hasAllRequiredArgs)) return 6000;
     if (procs.length === 0) {
       emptyStreak = Math.min(emptyStreak + 1, 6);
       if (emptyStreak <= 2) return 1200;
@@ -786,7 +867,7 @@ function startMacCdpBootstrap() {
     queryMainProcs().then(async (procs) => {
       let nextDelay = computeNextDelay(procs);
       try {
-        if (procs.some((p) => p.hasCdp)) {
+        if (procs.some((p) => p.hasAllRequiredArgs)) {
           if (readPort(portFile) > 0 && attachedTargets.size === 0) {
             sync().catch(() => {});
           }
@@ -794,12 +875,12 @@ function startMacCdpBootstrap() {
         }
 
         /* Do not kill newly spawned child/helper processes when an established non-CDP main instance (>35s) already exists */
-        if (procs.some((p) => !p.hasCdp && p.age > 35)) {
+        if (procs.some((p) => !p.hasAllRequiredArgs && p.age > 35)) {
           nextDelay = 10000;
           return;
         }
 
-        const candidate = procs.find((p) => !p.hasCdp && !attemptedPids.has(p.pid) && p.age <= 35);
+        const candidate = procs.find((p) => !p.hasAllRequiredArgs && !attemptedPids.has(p.pid) && p.age <= 35);
         if (!candidate) return;
         /* Avoid killing a process with custom profile/user-data-dir or ambiguous unquoted CLI path args */
         if (candidate.hasCustomProfile || candidate.hasAmbiguousArgs) {
@@ -817,12 +898,20 @@ function startMacCdpBootstrap() {
         const targetPid = candidate.pid;
         const appBundle = candidate.appBundle || candidateApps.find((p) => fs.existsSync(p)) || candidateApps[0];
         const extraArgs = Array.isArray(candidate.extraArgs) ? candidate.extraArgs : [];
+        const customLauncherApp = String(
+          process.env.ANTI_CLAUDE_MAC_RELAUNCH_APP || activeConfig.macRelaunchApp || ''
+        ).trim();
+        const relaunchPlan = resolveMacRelaunchPlan({ appBundle, extraArgs, customLauncherApp });
+        const missingList = [
+          ...(candidate.hasCdp ? [] : ['--remote-debugging-port']),
+          ...(Array.isArray(candidate.missingRequiredArgs) ? candidate.missingRequiredArgs : [])
+        ];
         const startTs = Date.now();
         lastAttemptAt = startTs;
         attemptedPids.set(targetPid, startTs);
         recentAttempts.push(startTs);
         console.log(
-          `[Anti-Claude Daemon] Relaunching fresh Antigravity (PID ${targetPid}, age=${candidate.age}s) with --remote-debugging-port=0`
+          `[Anti-Claude Daemon] Relaunching fresh Antigravity (PID ${targetPid}, age=${candidate.age}s, missing=${missingList.join(',') || '--remote-debugging-port'}, args=${candidate.rawArgsSummary || '(none)'})`
         );
 
         const doRelaunch = async () => {
@@ -855,6 +944,7 @@ function startMacCdpBootstrap() {
             listMainProcs: queryMainProcs,
             hasLock: hasSingletonLock,
             tryClearStaleLock: tryClearStaleSingletonLock,
+            initialSettleMs: relaunchPlan.useCustomLauncher ? 600 : 350,
             onReadyToOpen: () => openAppWithRetry(appBundle, extraArgs)
           });
 
@@ -889,6 +979,7 @@ function startMacCdpBootstrap() {
         };
 
         activeRelaunchPromise = doRelaunch().finally(() => {
+          lastAttemptAt = Date.now();
           activeRelaunchPromise = null;
         });
         await activeRelaunchPromise;
@@ -944,6 +1035,7 @@ let activeConfig = {
   contextLimit: 256000,
   contextLimitOverride: 0,
   macRelaunchApp: '',
+  macRelaunchRequiredArgs: [],
   modules: {},
   endpoints: []
 };
@@ -1166,6 +1258,9 @@ function rebuildBundleIfNeeded() {
     contextLimit: Number(rawCfg?.contextLimit) > 0 ? Number(rawCfg.contextLimit) : 256000,
     contextLimitOverride: Number(rawCfg?.contextLimitOverride) > 0 ? Number(rawCfg.contextLimitOverride) : 0,
     macRelaunchApp: typeof rawCfg?.macRelaunchApp === 'string' ? rawCfg.macRelaunchApp.trim() : '',
+    macRelaunchRequiredArgs: Array.isArray(rawCfg?.macRelaunchRequiredArgs)
+      ? rawCfg.macRelaunchRequiredArgs.map((s) => String(s || '').trim()).filter(Boolean)
+      : [],
     modules,
     endpoints
   };

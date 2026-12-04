@@ -310,6 +310,110 @@ test('macOS resolveMacRelaunchPlan uses configured custom launcher when present 
   assert.equal(nonAppFallback.targetApp, '/Applications/Antigravity.app');
 });
 
+test('macOS evaluateMacLaunchArgs verifies CDP token and optional macRelaunchRequiredArgs', async () => {
+  const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
+  const mainBin = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
+
+  const cdpOnly = daemon.evaluateMacLaunchArgs(`${mainBin} --remote-debugging-port=0`, mainBin, []);
+  assert.equal(cdpOnly.hasCdp, true);
+  assert.equal(cdpOnly.hasAllRequiredArgs, true);
+  assert.deepEqual(cdpOnly.missingRequiredArgs, []);
+
+  const missingProxy = daemon.evaluateMacLaunchArgs(
+    `${mainBin} --remote-debugging-port=0`,
+    mainBin,
+    ['--proxy-server=http://127.0.0.1:7897']
+  );
+  assert.equal(missingProxy.hasCdp, true);
+  assert.equal(missingProxy.hasAllRequiredArgs, false);
+  assert.deepEqual(missingProxy.missingRequiredArgs, ['--proxy-server=http://127.0.0.1:7897']);
+
+  const allPresent = daemon.evaluateMacLaunchArgs(
+    `${mainBin} --proxy-server=http://127.0.0.1:7897 --remote-debugging-port=0`,
+    mainBin,
+    ['--proxy-server=http://127.0.0.1:7897']
+  );
+  assert.equal(allPresent.hasCdp, true);
+  assert.equal(allPresent.hasAllRequiredArgs, true);
+  assert.deepEqual(allPresent.missingRequiredArgs, []);
+
+  const flagPrefixMatch = daemon.evaluateMacLaunchArgs(
+    `${mainBin} --proxy-server=http://127.0.0.1:7897 --remote-debugging-port=9222`,
+    mainBin,
+    ['--proxy-server']
+  );
+  assert.equal(flagPrefixMatch.hasCdp, true);
+  assert.equal(flagPrefixMatch.hasAllRequiredArgs, true);
+
+  const falseSubstring = daemon.evaluateMacLaunchArgs(
+    `${mainBin} /tmp/fake--remote-debugging-port=0`,
+    mainBin,
+    []
+  );
+  assert.equal(falseSubstring.hasCdp, false);
+  assert.equal(falseSubstring.hasAllRequiredArgs, false);
+});
+
+test('macOS waitForMacPostOpenVerify detects verified launch, missing args, and timeout', async () => {
+  const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
+
+  let clockA = 0;
+  const okRes = await daemon.waitForMacPostOpenVerify({
+    listMainProcs: async () =>
+      clockA >= 500
+        ? [{ pid: 98064, age: 0, hasCdp: true, hasAllRequiredArgs: true, missingRequiredArgs: [] }]
+        : [],
+    nowFn: () => clockA,
+    sleepFn: async (ms) => {
+      clockA += ms;
+    },
+    timeoutMs: 2000,
+    pollMs: 250
+  });
+  assert.deepEqual(okRes, { verified: true, pid: 98064 });
+
+  let clockB = 0;
+  const missingRes = await daemon.waitForMacPostOpenVerify({
+    listMainProcs: async () =>
+      clockB >= 250
+        ? [
+            {
+              pid: 97777,
+              age: 1,
+              hasCdp: false,
+              hasAllRequiredArgs: false,
+              missingRequiredArgs: ['--proxy-server=http://127.0.0.1:7897']
+            }
+          ]
+        : [],
+    nowFn: () => clockB,
+    sleepFn: async (ms) => {
+      clockB += ms;
+    },
+    timeoutMs: 2000,
+    pollMs: 250
+  });
+  assert.deepEqual(missingRes, {
+    verified: false,
+    reason: 'missing_required_args',
+    pid: 97777,
+    missingRequiredArgs: ['--proxy-server=http://127.0.0.1:7897'],
+    hasCdp: false
+  });
+
+  let clockC = 0;
+  const timeoutRes = await daemon.waitForMacPostOpenVerify({
+    listMainProcs: async () => [],
+    nowFn: () => clockC,
+    sleepFn: async (ms) => {
+      clockC += ms;
+    },
+    timeoutMs: 1000,
+    pollMs: 250
+  });
+  assert.deepEqual(timeoutRes, { verified: false, reason: 'launch_timeout' });
+});
+
 test('[Audit #14 & R2-#8] editing native scheduled task preserves multi-folder workspace_uris; foreign sidecar delete is rejected', async () => {
   const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-sidecar-test-'));
