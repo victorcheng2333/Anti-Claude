@@ -3540,9 +3540,11 @@ export function resolveAgyBinaryPath() {
   return null;
 }
 
-/* launchd starts the daemon without the shell's proxy variables, so agy would hit the API directly and fail with
-   "User location is not supported" in restricted regions. Resolve a proxy for agy child processes in this order:
-   daemon env -> ANTI_CLAUDE_AGY_PROXY / config.json `agyProxy` -> common local proxy ports (Clash Verge, Clash, Surge, V2rayU). */
+/* launchd starts the daemon as a sibling of Antigravity, so it never inherits the proxy Antigravity was launched with
+   (--proxy-server / *_proxy env). Without it agy hits the API directly and fails with "User location is not supported".
+   Resolve a proxy for agy child processes in this order:
+     1. daemon env  2. ANTI_CLAUDE_AGY_PROXY / config.json `agyProxy`  3. the running Antigravity process
+     4. OS system proxy  5. Clash-family config files (real mixed-port/port)  6. common local proxy ports */
 export const AGY_PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
 export const AGY_PROXY_PROBE_PORTS = [7897, 7890, 6152, 1087];
 const AGY_PROXY_DISABLE_VALUES = new Set(['off', 'none', 'false', 'direct', '0']);
@@ -3575,9 +3577,187 @@ function readAgyProxyConfigValue() {
   return typeof v === 'string' ? v.trim() : '';
 }
 
+function normalizeProxyUrl(raw) {
+  const v = String(raw || '').trim().replace(/^['"]|['"]$/g, '');
+  if (!v) return '';
+  if (/^direct:\/\/?$/i.test(v)) return '';
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `http://${v}`;
+}
+
+/* Chromium --proxy-server accepts "host:port", "scheme://host:port" or per-scheme rules "https=h:p;http=h:p" */
+export function parseChromiumProxyServer(value) {
+  const rules = String(value || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rules.length === 0) return '';
+  const mapped = {};
+  const plain = [];
+  for (const rule of rules) {
+    const m = rule.match(/^([a-z]+)=(.+)$/i);
+    if (m) mapped[m[1].toLowerCase()] = m[2].trim();
+    else plain.push(rule);
+  }
+  const pick = mapped.https || mapped.http || plain[0] || mapped.socks || '';
+  if (!pick) return '';
+  if (pick === mapped.socks && !/^[a-z][a-z0-9+.-]*:\/\//i.test(pick)) return `socks5://${pick}`;
+  return normalizeProxyUrl(pick);
+}
+
+/* Extract a proxy from a process command line; on macOS `ps eww` appends the environment to it */
+export function extractProxyFromProcessInfo(commandLine, envText = '') {
+  const cmd = String(commandLine || '');
+  const flag = cmd.match(/--proxy-server(?:=|\s+)("[^"]*"|'[^']*'|\S+)/);
+  if (flag) {
+    const url = parseChromiumProxyServer(flag[1]);
+    if (url) return url;
+  }
+  const haystack = `${cmd}\n${String(envText || '')}`;
+  for (const key of AGY_PROXY_ENV_KEYS) {
+    const m = haystack.match(new RegExp(`(?:^|[\\s\\0])${key}=([^\\s\\0]+)`));
+    if (m) {
+      const url = normalizeProxyUrl(m[1]);
+      if (url) return url;
+    }
+  }
+  return '';
+}
+
+function resolveAntigravityPidFromLock(portFile, { readlinkSync = fs.readlinkSync, killProbe = process.kill } = {}) {
+  try {
+    if (!portFile) return 0;
+    const linkTarget = String(readlinkSync(path.join(path.dirname(portFile), 'SingletonLock')) || '');
+    const m = linkTarget.match(/-(\d+)$/);
+    const pid = m ? Number(m[1]) : 0;
+    if (!Number.isInteger(pid) || pid <= 1) return 0;
+    killProbe(pid, 0);
+    return pid;
+  } catch {
+    return 0;
+  }
+}
+
+function readProcessEnvText(pid) {
+  if (process.platform === 'linux') {
+    try {
+      return fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
+    } catch {
+      return '';
+    }
+  }
+  if (process.platform === 'darwin') {
+    try {
+      return execFileSync('ps', ['eww', '-p', String(pid), '-o', 'command='], {
+        encoding: 'utf8',
+        timeout: 1500,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function readAntigravityProcessProxy({
+  portFiles = discoverEndpoints().map((ep) => ep.portFile),
+  pidResolver = resolveAntigravityPidFromLock,
+  commandReader = readProcessCommandLine,
+  envReader = readProcessEnvText
+} = {}) {
+  for (const portFile of portFiles || []) {
+    const pid = pidResolver(portFile);
+    if (!pid) continue;
+    const url = extractProxyFromProcessInfo(commandReader(pid), envReader(pid));
+    if (url) return url;
+  }
+  return '';
+}
+
+export function parseScutilProxyOutput(raw) {
+  const text = String(raw || '');
+  const val = (key) => {
+    const m = text.match(new RegExp(`^\\s*${key}\\s*:\\s*(\\S+)`, 'm'));
+    return m ? m[1] : '';
+  };
+  for (const [prefix, scheme] of [
+    ['HTTPS', 'http'],
+    ['HTTP', 'http'],
+    ['SOCKS', 'socks5']
+  ]) {
+    if (val(`${prefix}Enable`) === '1' && val(`${prefix}Proxy`) && val(`${prefix}Port`)) {
+      return `${scheme}://${val(`${prefix}Proxy`)}:${val(`${prefix}Port`)}`;
+    }
+  }
+  return '';
+}
+
+export function readSystemProxy({ platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  if (platform !== 'darwin') return '';
+  try {
+    return parseScutilProxyOutput(
+      execFileSyncFn('scutil', ['--proxy'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] })
+    );
+  } catch {
+    return '';
+  }
+}
+
+export function clashConfigCandidates(home = HOME, platform = process.platform, env = process.env) {
+  const ids = ['io.github.clash-verge-rev.clash-verge-rev', 'io.github.clash-verge'];
+  const files = ['config.yaml', 'clash-verge.yaml'];
+  const roots = [];
+  if (platform === 'darwin') {
+    for (const id of ids) roots.push(path.join(home, 'Library', 'Application Support', id));
+  } else if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    for (const id of ids) roots.push(path.join(appData, id));
+  } else {
+    for (const id of ids) roots.push(path.join(home, '.local', 'share', id));
+  }
+  const out = [];
+  for (const root of roots) for (const f of files) out.push(path.join(root, f));
+  out.push(path.join(home, '.config', 'clash-verge', 'config.yaml'));
+  out.push(path.join(home, '.config', 'mihomo', 'config.yaml'));
+  out.push(path.join(home, '.config', 'clash', 'config.yaml'));
+  return out;
+}
+
+/* Only top-level keys matter; mixed-port serves both HTTP and SOCKS, so prefer it over the HTTP-only port */
+export function parseClashConfigPorts(text) {
+  const ports = [];
+  for (const key of ['mixed-port', 'port']) {
+    const m = String(text || '').match(new RegExp(`^${key}\\s*:\\s*['"]?(\\d{2,5})['"]?\\s*$`, 'm'));
+    const port = m ? Number(m[1]) : 0;
+    if (port > 0 && port < 65536 && !ports.includes(port)) ports.push(port);
+  }
+  return ports;
+}
+
+export function readClashConfigPorts({ candidates = clashConfigCandidates(), readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) {
+  const ports = [];
+  for (const file of candidates) {
+    let text = '';
+    try {
+      text = readFile(file);
+    } catch {
+      continue;
+    }
+    for (const port of parseClashConfigPorts(text)) {
+      if (!ports.includes(port)) ports.push(port);
+    }
+  }
+  return ports;
+}
+
 export async function resolveAgyProxy({
   env = process.env,
   configProxy = readAgyProxyConfigValue(),
+  antigravityProxyFn = readAntigravityProcessProxy,
+  systemProxyFn = readSystemProxy,
+  clashPortsFn = readClashConfigPorts,
   probeFn = probeLocalProxyPort,
   ports = AGY_PROXY_PROBE_PORTS
 } = {}) {
@@ -3588,13 +3768,27 @@ export async function resolveAgyProxy({
   const explicit = String(env?.ANTI_CLAUDE_AGY_PROXY || '').trim() || String(configProxy || '').trim();
   if (explicit) {
     if (AGY_PROXY_DISABLE_VALUES.has(explicit.toLowerCase())) return { url: '', source: 'disabled' };
-    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(explicit) ? explicit : `http://${explicit}`;
-    return { url, source: 'config' };
+    return { url: normalizeProxyUrl(explicit), source: 'config' };
+  }
+  const safeCall = (fn, fallback) => {
+    try {
+      return typeof fn === 'function' ? fn() : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const fromAntigravity = String(safeCall(antigravityProxyFn, '') || '').trim();
+  if (fromAntigravity) return { url: fromAntigravity, source: 'antigravity' };
+  const fromSystem = String(safeCall(systemProxyFn, '') || '').trim();
+  if (fromSystem) return { url: fromSystem, source: 'system' };
+  const tryPort = async (port) => Boolean(await Promise.resolve(probeFn(port)).catch(() => false));
+  const clashPorts = safeCall(clashPortsFn, []);
+  for (const port of Array.isArray(clashPorts) ? clashPorts : []) {
+    if (await tryPort(port)) return { url: `http://127.0.0.1:${port}`, source: 'clash-config' };
   }
   for (const port of Array.isArray(ports) ? ports : []) {
-    if (await Promise.resolve(probeFn(port)).catch(() => false)) {
-      return { url: `http://127.0.0.1:${port}`, source: 'probe' };
-    }
+    if (Array.isArray(clashPorts) && clashPorts.includes(port)) continue;
+    if (await tryPort(port)) return { url: `http://127.0.0.1:${port}`, source: 'probe' };
   }
   return { url: '', source: 'none' };
 }
@@ -3628,6 +3822,12 @@ async function getAgyChildEnv() {
 export function resetAgyProxyCacheForTest() {
   cachedAgyProxy = null;
   lastLoggedAgyProxySig = '';
+}
+
+export const REGION_BLOCKED_RE = /user location is not supported|location is not supported for the api/i;
+
+export function isRegionBlockedError(text) {
+  return REGION_BLOCKED_RE.test(String(text || ''));
 }
 
 export function buildZhTitlePrompt(englishTitle, firstUserPrompt) {
@@ -4116,7 +4316,17 @@ async function handleFixConversationTitleRpc(payload, conversationsDir) {
         updatedAt: Date.now()
       });
     }
-    return { ok: false, error: res.error, conversationId: cid };
+    const regionBlocked = isRegionBlockedError(res.detail);
+    if (regionBlocked) {
+      /* The proxy may have changed (e.g. Antigravity relaunched on another port); re-resolve on the next attempt */
+      cachedAgyProxy = null;
+    }
+    return {
+      ok: false,
+      error: res.error,
+      conversationId: cid,
+      ...(regionBlocked ? { hint: 'region_blocked', proxySource: lastLoggedAgyProxySig.split('|')[0] || 'none' } : {})
+    };
   }).finally(() => {
     if (titleFixInFlight.get(cid) === task) {
       titleFixInFlight.delete(cid);

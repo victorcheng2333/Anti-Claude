@@ -263,45 +263,205 @@ test('generateZhTitleWithAgy returns failure and detail directly on non-model er
   assert.equal(listCalled, false);
 });
 
-test('resolveAgyProxy prefers daemon env, then explicit config, then local port probe', async () => {
-  const neverProbe = async () => {
-    throw new Error('should not probe');
+test('resolveAgyProxy follows env, config, Antigravity, system proxy, Clash config, then port probe', async () => {
+  const fail = () => {
+    throw new Error('should not be called');
   };
+  const none = { antigravityProxyFn: () => '', systemProxyFn: () => '', clashPortsFn: () => [] };
 
-  const fromEnv = await daemon.resolveAgyProxy({
-    env: { https_proxy: 'http://127.0.0.1:7897' },
-    configProxy: 'http://10.0.0.1:8080',
-    probeFn: neverProbe
-  });
-  assert.deepEqual(fromEnv, { url: '', source: 'env' });
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: { https_proxy: 'http://127.0.0.1:7897' },
+      configProxy: 'http://10.0.0.1:8080',
+      antigravityProxyFn: fail,
+      systemProxyFn: fail,
+      clashPortsFn: fail,
+      probeFn: fail
+    }),
+    { url: '', source: 'env' }
+  );
 
-  const fromConfig = await daemon.resolveAgyProxy({ env: {}, configProxy: '127.0.0.1:7890', probeFn: neverProbe });
-  assert.deepEqual(fromConfig, { url: 'http://127.0.0.1:7890', source: 'config' });
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({ env: {}, configProxy: '127.0.0.1:7890', antigravityProxyFn: fail, probeFn: fail }),
+    { url: 'http://127.0.0.1:7890', source: 'config' }
+  );
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: { ANTI_CLAUDE_AGY_PROXY: 'socks5://127.0.0.1:7891' },
+      configProxy: 'http://10.0.0.1:8080',
+      antigravityProxyFn: fail,
+      probeFn: fail
+    }),
+    { url: 'socks5://127.0.0.1:7891', source: 'config' }
+  );
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({ env: {}, configProxy: 'off', antigravityProxyFn: fail, probeFn: fail }),
+    { url: '', source: 'disabled' }
+  );
 
-  const fromOverrideEnv = await daemon.resolveAgyProxy({
-    env: { ANTI_CLAUDE_AGY_PROXY: 'socks5://127.0.0.1:7891' },
-    configProxy: 'http://10.0.0.1:8080',
-    probeFn: neverProbe
-  });
-  assert.deepEqual(fromOverrideEnv, { url: 'socks5://127.0.0.1:7891', source: 'config' });
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: {},
+      configProxy: '',
+      antigravityProxyFn: () => 'http://127.0.0.1:7999',
+      systemProxyFn: fail,
+      clashPortsFn: fail,
+      probeFn: fail
+    }),
+    { url: 'http://127.0.0.1:7999', source: 'antigravity' }
+  );
 
-  const disabled = await daemon.resolveAgyProxy({ env: {}, configProxy: 'off', probeFn: neverProbe });
-  assert.deepEqual(disabled, { url: '', source: 'disabled' });
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: {},
+      configProxy: '',
+      antigravityProxyFn: () => '',
+      systemProxyFn: () => 'http://127.0.0.1:6152',
+      clashPortsFn: fail,
+      probeFn: fail
+    }),
+    { url: 'http://127.0.0.1:6152', source: 'system' }
+  );
 
   const probed = [];
-  const fromProbe = await daemon.resolveAgyProxy({
-    env: {},
-    configProxy: '',
-    probeFn: async (port) => {
-      probed.push(port);
-      return port === 7890;
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: {},
+      configProxy: '',
+      ...none,
+      clashPortsFn: () => [7999, 7998],
+      probeFn: async (port) => {
+        probed.push(port);
+        return port === 7998;
+      }
+    }),
+    { url: 'http://127.0.0.1:7998', source: 'clash-config' }
+  );
+  assert.deepEqual(probed, [7999, 7998]);
+
+  const probed2 = [];
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: {},
+      configProxy: '',
+      ...none,
+      clashPortsFn: () => [7897],
+      probeFn: async (port) => {
+        probed2.push(port);
+        return port === 7890;
+      }
+    }),
+    { url: 'http://127.0.0.1:7890', source: 'probe' }
+  );
+  assert.deepEqual(probed2, [7897, 7890], 'clash ports are not probed twice');
+
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({ env: {}, configProxy: '', ...none, probeFn: async () => false }),
+    { url: '', source: 'none' }
+  );
+
+  assert.deepEqual(
+    await daemon.resolveAgyProxy({
+      env: {},
+      configProxy: '',
+      antigravityProxyFn: () => {
+        throw new Error('ps failed');
+      },
+      systemProxyFn: () => '',
+      clashPortsFn: () => [],
+      probeFn: async () => false
+    }),
+    { url: '', source: 'none' },
+    'a throwing source falls through instead of aborting'
+  );
+});
+
+test('parseChromiumProxyServer handles plain, scheme and per-scheme rule formats', () => {
+  assert.equal(daemon.parseChromiumProxyServer('http://127.0.0.1:7897'), 'http://127.0.0.1:7897');
+  assert.equal(daemon.parseChromiumProxyServer('127.0.0.1:7897'), 'http://127.0.0.1:7897');
+  assert.equal(daemon.parseChromiumProxyServer('"socks5://127.0.0.1:7898"'), 'socks5://127.0.0.1:7898');
+  assert.equal(daemon.parseChromiumProxyServer('http=127.0.0.1:8080;https=127.0.0.1:8443'), 'http://127.0.0.1:8443');
+  assert.equal(daemon.parseChromiumProxyServer('socks=127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(daemon.parseChromiumProxyServer('direct://'), '');
+  assert.equal(daemon.parseChromiumProxyServer(''), '');
+});
+
+test('extractProxyFromProcessInfo prefers --proxy-server and falls back to process env', () => {
+  const cmd =
+    '/Applications/Antigravity.app/Contents/MacOS/Antigravity --proxy-server=http://127.0.0.1:7897 --remote-debugging-port=0';
+  assert.equal(daemon.extractProxyFromProcessInfo(cmd), 'http://127.0.0.1:7897');
+  assert.equal(
+    daemon.extractProxyFromProcessInfo('/opt/Antigravity --proxy-server 127.0.0.1:7999 --foo'),
+    'http://127.0.0.1:7999'
+  );
+
+  const psEww = '/Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=0 PATH=/usr/bin https_proxy=http://127.0.0.1:7890 HOME=/Users/x';
+  assert.equal(daemon.extractProxyFromProcessInfo(psEww), 'http://127.0.0.1:7890');
+
+  const linuxEnviron = 'PATH=/usr/bin\0HTTPS_PROXY=http://10.0.0.2:3128\0HOME=/home/x';
+  assert.equal(daemon.extractProxyFromProcessInfo('/opt/Antigravity/antigravity', linuxEnviron), 'http://10.0.0.2:3128');
+
+  assert.equal(daemon.extractProxyFromProcessInfo('/opt/Antigravity --remote-debugging-port=0', 'PATH=/usr/bin'), '');
+});
+
+test('readAntigravityProcessProxy reads the live Antigravity process via its SingletonLock pid', () => {
+  const seen = [];
+  const url = daemon.readAntigravityProcessProxy({
+    portFiles: ['/missing/DevToolsActivePort', '/app/DevToolsActivePort'],
+    pidResolver: (pf) => (pf.startsWith('/app') ? 4242 : 0),
+    commandReader: (pid) => {
+      seen.push(pid);
+      return '/Applications/Antigravity.app/Contents/MacOS/Antigravity --proxy-server=http://127.0.0.1:7897';
+    },
+    envReader: () => ''
+  });
+  assert.equal(url, 'http://127.0.0.1:7897');
+  assert.deepEqual(seen, [4242]);
+
+  assert.equal(
+    daemon.readAntigravityProcessProxy({ portFiles: ['/app/DevToolsActivePort'], pidResolver: () => 0 }),
+    ''
+  );
+});
+
+test('parseScutilProxyOutput returns enabled macOS system proxy only', () => {
+  const off = '<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  SOCKSEnable : 0\n}';
+  assert.equal(daemon.parseScutilProxyOutput(off), '');
+  const on =
+    '<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7897\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}';
+  assert.equal(daemon.parseScutilProxyOutput(on), 'http://127.0.0.1:7897');
+  const socksOnly = '<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 7898\n  SOCKSProxy : 127.0.0.1\n}';
+  assert.equal(daemon.parseScutilProxyOutput(socksOnly), 'socks5://127.0.0.1:7898');
+  assert.equal(daemon.readSystemProxy({ platform: 'linux' }), '');
+});
+
+test('parseClashConfigPorts and readClashConfigPorts read the real top-level ports', () => {
+  const yaml = 'mixed-port: 7897\nsocks-port: 7898\nport: 7899\ndns:\n  port: 1053\n';
+  assert.deepEqual(daemon.parseClashConfigPorts(yaml), [7897, 7899]);
+  assert.deepEqual(daemon.parseClashConfigPorts("port: '7890'\n"), [7890]);
+  assert.deepEqual(daemon.parseClashConfigPorts('dns:\n  port: 53\n'), []);
+
+  const files = { '/a/config.yaml': 'mixed-port: 7999\n', '/b/config.yaml': 'mixed-port: 7999\nport: 8000\n' };
+  const ports = daemon.readClashConfigPorts({
+    candidates: ['/missing.yaml', '/a/config.yaml', '/b/config.yaml'],
+    readFile: (p) => {
+      if (!(p in files)) throw new Error('ENOENT');
+      return files[p];
     }
   });
-  assert.deepEqual(fromProbe, { url: 'http://127.0.0.1:7890', source: 'probe' });
-  assert.deepEqual(probed, [7897, 7890]);
+  assert.deepEqual(ports, [7999, 8000]);
 
-  const none = await daemon.resolveAgyProxy({ env: {}, configProxy: '', probeFn: async () => false });
-  assert.deepEqual(none, { url: '', source: 'none' });
+  const mac = daemon.clashConfigCandidates('/Users/x', 'darwin', {});
+  assert.ok(mac.includes('/Users/x/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml'));
+});
+
+test('isRegionBlockedError recognizes the location restriction error', () => {
+  assert.equal(
+    daemon.isRegionBlockedError('FAILED_PRECONDITION (code 400): User location is not supported for the API use.'),
+    true
+  );
+  assert.equal(daemon.isRegionBlockedError('authentication required'), false);
+  assert.equal(daemon.isRegionBlockedError(''), false);
 });
 
 test('buildAgyChildEnv injects proxy variables only when a proxy url is resolved', () => {

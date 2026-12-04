@@ -6326,6 +6326,19 @@
   let zhTitleBatchRunning = false;
   let zhTitleBatchCancelled = false;
   let zhTitleBatchBtnStatus = '';
+  let zhTitleRegionHintShown = false;
+
+  function maybeShowZhTitleRegionHint(res) {
+    if (!res || res.hint !== 'region_blocked' || zhTitleRegionHintShown) return false;
+    zhTitleRegionHintShown = true;
+    showProjectsFloatingNotice(
+      L(
+        '中文标题生成失败：当前网络地区不受支持。请在 config.json 设置 agyProxy（如 http://127.0.0.1:7897）',
+        'Title conversion blocked by region. Set agyProxy in config.json (e.g. http://127.0.0.1:7897)'
+      )
+    );
+    return true;
+  }
 
   function looksLikeEnglishTitleClient(title) {
     const t = String(title || '').trim();
@@ -6373,6 +6386,9 @@
         showProjectsFloatingNotice(L(`已转为中文标题：${res.title}`, `Converted title: ${res.title}`));
       }
       return { ok: true, status: applied ? 'fixed' : 'apply_failed', title: res.title };
+    }
+    if (res && !res.ok && maybeShowZhTitleRegionHint(res)) {
+      return res;
     }
     if (!silent && res && !res.ok) {
       const msg =
