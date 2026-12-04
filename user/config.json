@@ -19,7 +19,6 @@
     "claudeUxStepUnfold": false,
     "claudeUxCollapseAnimation": true,
     "claudeUxRunningTimer": true,
-    "claudeUxContextRing": true,
     "claudeUxModelMenu": true,
     "claudeUxInlineUndo": true,
     "claudeUxFolderStatus": true,

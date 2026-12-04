@@ -89,7 +89,6 @@ const ALLOWED_UI_MODULE_KEYS = new Set([
   'claudeUxStepUnfold',
   'claudeUxCollapseAnimation',
   'claudeUxRunningTimer',
-  'claudeUxContextRing',
   'claudeUxModelMenu',
   'claudeUxInlineUndo',
   'claudeUxFolderStatus',

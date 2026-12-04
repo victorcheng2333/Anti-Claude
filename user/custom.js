@@ -7,7 +7,7 @@
  *
  * Feature switches (user/config.json -> "modules", all default true):
  *   claudeUxStepUnfold, claudeUxCollapseAnimation, claudeUxRunningTimer,
- *   claudeUxContextRing, claudeUxModelMenu
+ *   claudeUxModelMenu
  */
 (function () {
   const CFG_ROOT = (typeof ctx !== 'undefined' && ctx && (ctx.config || ctx)) || {};
@@ -289,7 +289,7 @@
     stepUnfold: effectiveModBool('claudeUxStepUnfold', false),
     collapseAnim: effectiveModBool('claudeUxCollapseAnimation', true),
     runningTimer: effectiveModBool('claudeUxRunningTimer', true),
-    contextRing: effectiveModBool('claudeUxContextRing', true),
+    contextRing: true /* slim metrics pill + tooltip; the composer context ring was removed (native indicator exists) */,
     modelMenu: effectiveModBool('claudeUxModelMenu', true),
     inlineUndo: effectiveModBool('claudeUxInlineUndo', true),
     folderStatus: effectiveModBool('claudeUxFolderStatus', true),
@@ -1015,12 +1015,9 @@
       ensureMetricsWrapped();
       syncCompactVisualState(false);
     }
-    if (FEAT.contextRing) {
-      ensureComposerContextRing();
-    } else {
+    {
       const oldRing = document.getElementById('ag-claude-ctx-ring');
       if (oldRing) oldRing.remove();
-      if (typeof closeQuotaPopover === 'function') closeQuotaPopover();
     }
     syncModelTriggerDisplay();
     hideNativeModelTriggerTooltips();
@@ -1031,13 +1028,10 @@
   }
 
   /* ==========================================================================
-   * 5. Claude-Style Composer Context Ring + Live Plan Quota Popover + Slim Pill
+   * 5. Claude-Style Slim Metrics Pill + Tooltip
    *    - Strips `Ctx ...`, `Out ...` & `+N sub` from `#ag-live-metrics-pill` while keeping `tok/s · TTFT`
    *    - Transforms `#ag-live-metrics-tooltip` into a compact 272px two-section Claude popover (with TTFT)
-   *    - Mounts radial context progress ring right beside the Model Selector
-   *    - Clicking opens real-time Usage Popover (`retrieveUserQuotaSummary` 5h & weekly buckets)
    * ========================================================================== */
-  const RING_CIRC = 2 * Math.PI * 7;
   const SVG_COMPACT_ICON =
     '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
     '<path d="M4.5 2.75L8 6.25L11.5 2.75M4.5 13.25L8 9.75L11.5 13.25" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>' +
@@ -1095,11 +1089,6 @@
   let wasOvPaneGenerating = false;
   let quotaFetchInFlight = null;
   let quotaHoldTimer = 0;
-  let quotaWarmupDone = false;
-  let quotaPopoverOpen = false;
-  let quotaPopoverPinned = false;
-  let quotaHoverOpenTimer = 0;
-  let quotaHoverCloseTimer = 0;
   let selectedQuotaGroupIdx = -1;
   function persistQuotaSnapshot() {
     if (!Array.isArray(cachedQuotaGroups) || cachedQuotaGroups.length === 0) return;
@@ -1437,7 +1426,7 @@
       }
       const st = detectCompactStatus();
       syncCompactVisualState(false);
-      if (st !== 'compacting' && !quotaPopoverOpen) {
+      if (st !== 'compacting') {
         clearInterval(compactPollTimerId);
         compactPollTimerId = null;
       }
@@ -1464,10 +1453,6 @@
         window.__ag_render_metrics(window.__ag_last_metrics);
         return;
       } catch {}
-    }
-    if (FEAT.contextRing) {
-      updateComposerRingVisuals();
-      if (quotaPopoverOpen) renderQuotaPopoverBody();
     }
     if (FEAT.overviewPanel) renderOverviewPanel(false);
   }
@@ -1955,8 +1940,6 @@
       if (payload && payload.__agOrigTooltipHtml === undefined && window.__ag_last_metrics === slimPayload) {
         window.__ag_last_metrics.__agOrigTooltipHtml = payload.tooltipHtml;
       }
-      updateComposerRingVisuals();
-      if (quotaPopoverOpen) renderQuotaPopoverBody();
       if (FEAT.overviewPanel) renderOverviewPanel(false);
       if (payload && payload.hasData && payload.stats) {
         const nextUsageSig = `${payload.cascadeId || ''}:${payload.stats.calls || 0}:${payload.stats.turns || 0}:${payload.stats.childCalls || 0}`;
@@ -1964,7 +1947,7 @@
         const curCidSig = String(payload.cascadeId || '');
         if (!lastQuotaUsageSig || prevCid !== curCidSig) {
           lastQuotaUsageSig = nextUsageSig;
-          if (!cachedQuotaGroups && (isOverviewPanelVisible() || quotaPopoverOpen) && discoverQuotaService(false)) {
+          if (!cachedQuotaGroups && isOverviewPanelVisible() && discoverQuotaService(false)) {
             fetchQuotaSummary(false);
           }
         } else if (nextUsageSig !== lastQuotaUsageSig) {
@@ -2151,9 +2134,6 @@
           cancelLater(quotaHoldTimer);
           quotaHoldTimer = 0;
         }
-        const popEl = document.getElementById('ag-claude-quota-popover');
-        if (popEl) popEl.removeAttribute('data-loading-hold');
-        if (quotaPopoverOpen) renderQuotaPopoverBody();
         if (FEAT.overviewPanel) renderOverviewPanel(false);
         return cachedQuotaGroups;
       })
@@ -2163,8 +2143,6 @@
           cancelLater(quotaHoldTimer);
           quotaHoldTimer = 0;
         }
-        const popEl = document.getElementById('ag-claude-quota-popover');
-        if (popEl) popEl.removeAttribute('data-loading-hold');
         return cachedQuotaGroups || [];
       })
       .finally(() => {
@@ -2243,103 +2221,6 @@
     if (pct >= warnAt) return '#D97706';
     return 'var(--primary, #2F75C3)';
   }
-
-  const QUOTA_HOVER_OPEN_DELAY_MS = 180;
-  const QUOTA_HOVER_CLOSE_DELAY_MS = 200;
-
-  function clearQuotaHoverTimers() {
-    cancelLater(quotaHoverOpenTimer);
-    quotaHoverOpenTimer = 0;
-    cancelLater(quotaHoverCloseTimer);
-    quotaHoverCloseTimer = 0;
-  }
-
-  function scheduleQuotaHoverOpen() {
-    clearQuotaHoverTimers();
-    if (disposed || !FEAT.contextRing || quotaPopoverOpen || modelPopoverOpen) return;
-    quotaHoverOpenTimer = later(() => {
-      quotaHoverOpenTimer = 0;
-      if (!disposed && FEAT.contextRing && !quotaPopoverOpen && !modelPopoverOpen) {
-        openQuotaPopover({ pinned: false });
-      }
-    }, QUOTA_HOVER_OPEN_DELAY_MS);
-  }
-
-  function scheduleQuotaHoverClose() {
-    clearQuotaHoverTimers();
-    if (!quotaPopoverOpen || quotaPopoverPinned) return;
-    quotaHoverCloseTimer = later(() => {
-      quotaHoverCloseTimer = 0;
-      if (!disposed && quotaPopoverOpen && !quotaPopoverPinned) {
-        closeQuotaPopover();
-      }
-    }, QUOTA_HOVER_CLOSE_DELAY_MS);
-  }
-
-  function ensureQuotaPopover() {
-    let pop = document.getElementById('ag-claude-quota-popover');
-    if (pop) return pop;
-    pop = document.createElement('div');
-    pop.id = 'ag-claude-quota-popover';
-    pop.setAttribute('data-ag-i18n-ignore', '1');
-    pop.setAttribute('data-open', 'false');
-    pop.addEventListener('pointerenter', () => {
-      clearQuotaHoverTimers();
-    });
-    pop.addEventListener('pointerleave', () => {
-      scheduleQuotaHoverClose();
-    });
-    pop.addEventListener('click', (e) => {
-      const compactBtn = e.target.closest('[data-ag-qp-compact]');
-      if (compactBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!compactBtn.disabled) triggerConversationCompact();
-        return;
-      }
-      const tabBtn = e.target.closest('[data-ag-quota-tab]');
-      if (tabBtn) {
-        e.stopPropagation();
-        selectedQuotaGroupIdx = Number(tabBtn.getAttribute('data-ag-quota-tab')) || 0;
-        renderQuotaPopoverBody();
-        return;
-      }
-      const viewAll = e.target.closest('[data-ag-quota-view-all]');
-      if (viewAll) {
-        e.stopPropagation();
-        closeQuotaPopover();
-        const settingsBtn = document.querySelector('button[data-testid="settings-button"]');
-        if (settingsBtn) {
-          settingsBtn.click();
-          let tries = 0;
-          const jumpModels = () => {
-            const modelsBtn = document.querySelector('button[data-testid="settings-nav-item-Models"]');
-            if (modelsBtn) {
-              modelsBtn.click();
-            } else if (++tries < 12) {
-              frame(jumpModels);
-            }
-          };
-          frame(jumpModels);
-        }
-      }
-    });
-    document.body.appendChild(pop);
-    return pop;
-  }
-
-  function positionQuotaPopover() {
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    const pop = document.getElementById('ag-claude-quota-popover');
-    if (!ring || !pop) return;
-    const r = ring.getBoundingClientRect();
-    const popW = 344;
-    const left = Math.max(12, Math.min(Math.round(r.left - 84), window.innerWidth - popW - 14));
-    const bottom = Math.max(12, Math.round(window.innerHeight - r.top + 10));
-    pop.style.left = `${left}px`;
-    pop.style.bottom = `${bottom}px`;
-  }
-
   function formatQuotaUsedPctStr(val) {
     const clamped = Math.max(0, Math.min(100, val));
     if (clamped <= 0) return '0';
@@ -2347,387 +2228,9 @@
     return clamped.toFixed(1).replace(/\.0$/, '');
   }
 
-  function renderQuotaPopoverBody() {
-    const pop = ensureQuotaPopover();
-    const curCid = getActiveCascadeId();
-    const hasCtx = Boolean(curCid && latestCtxState.cascadeId === curCid && latestCtxState.hasData);
-    const compactStatus = detectCompactStatus(curCid);
-    const paneRunning = isPaneCurrentlyRunning();
-    const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(latestCtxState, curCid);
-
-    let ctxPct = hasCtx ? latestCtxState.pct : 0;
-    let ctxPctLabel = `${ctxPct}%`;
-    let ctxSub = hasCtx
-      ? `${latestCtxState.ratioText}${latestCtxState.outText ? ` · ${latestCtxState.outText}` : ''}`
-      : L('当前会话暂无消耗', 'No usage yet');
-    let ctxColor = barColorForPct(ctxPct, 70, 85);
-    let fillCompactingAttr = '';
-    let compactBtnHtml = '';
-
-    if (compactStatus === 'compacting') {
-      ctxPct = 14;
-      ctxPctLabel = '…';
-      ctxSub = preUsed ? L(`正在压缩 ${preUsed}…`, `Compacting ${preUsed}…`) : L('正在生成压缩摘要…', 'Summarizing context…');
-      ctxColor = 'var(--primary, #2F75C3)';
-      fillCompactingAttr = ' data-compacting="true"';
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="compacting" disabled title="${escapeHtml(L('正在总结历史并压缩上下文…', 'Summarizing history and compacting context…'))}">${SVG_COMPACT_ICON}<span>${L('压缩中…', 'Compacting…')}</span></button>`;
-    } else if (compactStatus === 'compacted') {
-      if (summaryLabel && limitLabel) {
-        ctxPct = Math.max(2, summaryPct);
-        ctxPctLabel = `${summaryPct}%`;
-        ctxSub = `${summaryLabel} / ${limitLabel}`;
-      } else {
-        ctxPct = hasCtx ? 2 : 0;
-        ctxPctLabel = '—';
-        ctxSub = L('已完成压缩 · 下轮刷新', 'Compacted · refreshes next turn');
-      }
-      ctxColor = 'var(--primary, #2F75C3)';
-      const doneTitle =
-        preUsed && summaryLabel
-          ? L(
-              `已将 ${preUsed} 上下文压缩为 ${summaryLabel} 摘要，发下一条消息即按新上下文计费`,
-              `Compacted ${preUsed} into a ${summaryLabel} summary; refreshes on next message`
-            )
-          : L('当前对话历史已完成压缩，发下一条消息即按新上下文计费', 'Context compacted; refreshes on next message');
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="compacted" disabled title="${escapeHtml(doneTitle)}">${SVG_COMPACT_DONE}<span>${L('已压缩', 'Compacted')}</span></button>`;
-    } else if (!hasCtx) {
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="empty" disabled title="${escapeHtml(L('当前会话暂无可压缩上下文', 'No context to compact yet'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
-    } else if (paneRunning) {
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="busy" disabled title="${escapeHtml(L('请等待当前回复结束后再压缩上下文', 'Wait for the current response to finish before compacting'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
-    } else {
-      const urgentAttr = ctxPct >= 85 ? ' data-urgent="crit"' : ctxPct >= 70 ? ' data-urgent="warn"' : '';
-      compactBtnHtml = `<button type="button" class="ag-qp-compact-btn" data-ag-qp-compact="true" data-state="ready"${urgentAttr} title="${escapeHtml(L('立即执行 /compact 压缩当前对话上下文', 'Run /compact to compress this conversation context'))}">${SVG_COMPACT_ICON}<span>${L('压缩', 'Compact')}</span></button>`;
-    }
-
-    discoverQuotaService();
-    const tierShort = cachedUserTierName
-      ? cachedUserTierName.replace(/^Google\s+AI\s+/i, '').trim() || cachedUserTierName
-      : '';
-    const tierSuffix = tierShort ? ` · ${escapeHtml(tierShort)}` : '';
-
-    const groups = cachedQuotaGroups || [];
-    if (groups.length > 0 && (selectedQuotaGroupIdx < 0 || selectedQuotaGroupIdx >= groups.length)) {
-      selectedQuotaGroupIdx = detectDefaultGroupIndex(groups);
-    }
-
-    let tabsHtml = '';
-    if (groups.length > 1) {
-      tabsHtml = `<div class="ag-qp-tabs">${groups
-        .map((g, idx) => {
-          const active = idx === selectedQuotaGroupIdx ? ' data-active="true"' : '';
-          return `<button type="button" class="ag-qp-tab" data-ag-quota-tab="${idx}"${active}>${escapeHtml(localizeGroupShortName(
-            g.displayName
-          ))}</button>`;
-        })
-        .join('')}</div>`;
-    }
-
-    let quotaRowsHtml = '';
-    if (!cachedQuotaGroups && quotaFetchInFlight) {
-      quotaRowsHtml = `<div class="ag-qp-empty">${L('正在读取实时套餐限额…', 'Loading plan usage…')}</div>`;
-    } else if (groups.length === 0) {
-      quotaRowsHtml = `<div class="ag-qp-empty">${L('暂无可用套餐限额数据', 'No plan usage data available')}</div>`;
-    } else {
-      const grp = groups[selectedQuotaGroupIdx] || groups[0];
-      const grpShort = localizeGroupShortName(grp.displayName);
-      const sortedBuckets = (grp.buckets || []).slice().sort((a, b) => {
-        const rank = (w) => (w === '5h' ? 0 : w === 'daily' ? 1 : 2);
-        return rank(String(a.window || '').toLowerCase()) - rank(String(b.window || '').toLowerCase());
-      });
-
-      quotaRowsHtml = sortedBuckets
-        .map((b) => {
-          const rem =
-            b.remaining && b.remaining.case === 'remainingFraction' && typeof b.remaining.value === 'number'
-              ? b.remaining.value
-              : typeof b.remainingFraction === 'number'
-                ? b.remainingFraction
-                : 1;
-          const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
-          const usedPctStr = formatQuotaUsedPctStr(usedRaw);
-          const win = String(b.window || '').trim().toLowerCase();
-          const title =
-            win === '5h'
-              ? L('5 小时限额', '5-hour limit')
-              : win === 'weekly'
-                ? L(`每周 · ${grpShort}`, `Weekly · ${grpShort}`)
-                : win === 'daily'
-                  ? L(`每日 · ${grpShort}`, `Daily · ${grpShort}`)
-                  : b.displayName || L('使用限额', 'Usage limit');
-          const resetTxt = formatResetLabel(b, usedRaw);
-          const fillCol = barColorForPct(usedRaw, 75, 90);
-          return `<div class="ag-qp-item">
-            <div class="ag-qp-row">
-              <span class="ag-qp-title">${escapeHtml(title)}</span>
-              <span class="ag-qp-meta"><span class="ag-qp-reset">${escapeHtml(resetTxt)}</span><span class="ag-qp-pct">${usedPctStr}%</span></span>
-            </div>
-            <div class="ag-qp-track"><div class="ag-qp-fill" style="width:${usedRaw.toFixed(1)}%;background:${fillCol}"></div></div>
-          </div>`;
-        })
-        .join('');
-    }
-
-    pop.innerHTML = `
-      <div class="ag-qp-hdr">
-        <span class="ag-qp-tier">${L('套餐使用限额', 'Plan usage')}${tierSuffix}</span>
-        <button type="button" class="ag-qp-all" data-ag-quota-view-all="true">
-          <span>${L('查看全部', 'View all')}</span>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8h9m0 0L8.8 4.3M12.5 8l-3.7 3.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-      </div>
-      <div class="ag-qp-item">
-        <div class="ag-qp-row">
-          <span class="ag-qp-title-group">
-            <span class="ag-qp-title">${L('当前上下文', 'Context window')}</span>
-            ${compactBtnHtml}
-          </span>
-          <span class="ag-qp-meta"><span class="ag-qp-reset">${escapeHtml(ctxSub)}</span><span class="ag-qp-pct">${escapeHtml(ctxPctLabel)}</span></span>
-        </div>
-        <div class="ag-qp-track"><div class="ag-qp-fill"${fillCompactingAttr} style="width:${ctxPct}%;background:${ctxColor}"></div></div>
-      </div>
-      <div class="ag-qp-divider"></div>
-      ${tabsHtml}
-      <div class="ag-qp-group-list">${quotaRowsHtml}</div>
-    `;
-    positionQuotaPopover();
-  }
-
-  function openQuotaPopover(opts) {
-    clearQuotaHoverTimers();
-    const pinned = !opts || opts.pinned !== false;
-    if (typeof closeClaudeModelPopover === 'function' && modelPopoverOpen) {
-      closeClaudeModelPopover();
-    }
-    quotaPopoverOpen = true;
-    quotaPopoverPinned = pinned;
-    selectedQuotaGroupIdx = -1;
-    discoverQuotaService(true);
-    if (!cachedQuotaGroups || Date.now() - lastQuotaFetchTs > QUOTA_CACHE_TTL_MS) {
-      fetchQuotaSummary(false);
-    }
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if (ring) ring.setAttribute('data-open', 'true');
-    const pop = ensureQuotaPopover();
-    pop.setAttribute('data-pinned', pinned ? 'true' : 'false');
-    if (!cachedQuotaGroups && quotaFetchInFlight) {
-      pop.setAttribute('data-loading-hold', 'true');
-      cancelLater(quotaHoldTimer);
-      quotaHoldTimer = later(() => {
-        quotaHoldTimer = 0;
-        pop.removeAttribute('data-loading-hold');
-      }, 90);
-    } else {
-      pop.removeAttribute('data-loading-hold');
-    }
-    renderQuotaPopoverBody();
-    pop.setAttribute('data-open', 'true');
-    positionQuotaPopover();
-  }
-
-  function closeQuotaPopover() {
-    clearQuotaHoverTimers();
-    quotaPopoverOpen = false;
-    quotaPopoverPinned = false;
-    cancelLater(quotaHoldTimer);
-    quotaHoldTimer = 0;
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if (ring) ring.setAttribute('data-open', 'false');
-    const pop = document.getElementById('ag-claude-quota-popover');
-    if (pop) {
-      pop.removeAttribute('data-loading-hold');
-      pop.removeAttribute('data-pinned');
-      pop.setAttribute('data-open', 'false');
-    }
-  }
-
-  function updateComposerRingVisuals() {
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if (!ring) return;
-    const curCid = getActiveCascadeId();
-    const hasCtx = Boolean(curCid && latestCtxState.cascadeId === curCid && latestCtxState.hasData);
-    const compactStatus = detectCompactStatus(curCid);
-    const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(latestCtxState, curCid);
-    const arc = ring.querySelector('.ag-ctx-ring-arc');
-    ring.removeAttribute('title');
-
-    if (compactStatus === 'compacting') {
-      const pct = 18;
-      if (arc) {
-        arc.style.strokeDashoffset = (RING_CIRC * (1 - pct / 100)).toFixed(2);
-        arc.style.strokeOpacity = '1';
-      }
-      ring.setAttribute('data-level', 'normal');
-      ring.setAttribute('data-compact-state', 'compacting');
-      ring.setAttribute(
-        'aria-label',
-        preUsed
-          ? L(`正在压缩上下文 (原 ${preUsed})`, `Compacting context (was ${preUsed})`)
-          : L('正在压缩上下文', 'Compacting context')
-      );
-      return;
-    }
-
-    if (compactStatus === 'compacted') {
-      const pct = summaryPct > 0 ? Math.max(2, summaryPct) : hasCtx ? 2 : 0;
-      if (arc) {
-        arc.style.strokeDashoffset = (RING_CIRC * (1 - pct / 100)).toFixed(2);
-        arc.style.strokeOpacity = pct <= 0 ? '0' : '1';
-      }
-      ring.setAttribute('data-level', 'normal');
-      ring.setAttribute('data-compact-state', 'compacted');
-      ring.setAttribute(
-        'aria-label',
-        summaryLabel && limitLabel
-          ? L(
-              `当前上下文 ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · 原 ${preUsed} 已压缩` : ''})`,
-              `Context ${summaryLabel} / ${limitLabel} (${summaryPct}%${preUsed ? ` · compacted from ${preUsed}` : ''})`
-            )
-          : L('当前上下文已压缩', 'Context compacted')
-      );
-      return;
-    }
-
-    ring.removeAttribute('data-compact-state');
-    const pct = hasCtx ? latestCtxState.pct : 0;
-    if (arc) {
-      const offset = RING_CIRC * (1 - pct / 100);
-      arc.style.strokeDashoffset = offset.toFixed(2);
-      arc.style.strokeOpacity = pct <= 0 ? '0' : '1';
-      let level = 'normal';
-      if (pct >= 85) level = 'crit';
-      else if (pct >= 70) level = 'warn';
-      ring.setAttribute('data-level', level);
-    }
-    ring.setAttribute(
-      'aria-label',
-      hasCtx
-        ? L(`当前上下文 ${latestCtxState.ratioText} (${pct}%)`, `Context ${latestCtxState.ratioText} (${pct}%)`)
-        : L('上下文与套餐使用限额', 'Context window & plan usage')
-    );
-  }
-
-  function ensureComposerContextRing() {
-    const inputBox = getActiveInputBox();
-    if (!inputBox) return;
-
-    /* On the Home `/` screen, the composer has a top project/location row that ALSO matches
-       `div.flex.min-w-0.flex-1.items-center`; anchor off `model-selector-trigger` first so the
-       ring always mounts beside the model picker in the bottom toolbar instead of top-right. */
-    const modelBtn = inputBox.querySelector('button[data-testid="model-selector-trigger"]');
-    let modelWrap = null;
-    if (modelBtn) {
-      const bar = modelBtn.closest('div.flex.min-w-0.flex-1.items-center') || modelBtn.parentElement;
-      if (bar) {
-        let cur = modelBtn;
-        while (cur && cur.parentElement && cur.parentElement !== bar) cur = cur.parentElement;
-        if (cur && cur.parentElement === bar) modelWrap = cur;
-      }
-    }
-    if (!modelWrap) {
-      const leftGroup = inputBox.querySelector('div.flex.min-w-0.flex-1.items-center');
-      if (leftGroup) {
-        modelWrap = Array.from(leftGroup.children).find(
-          (ch) => ch.tagName === 'DIV' && ch.id !== 'ag-live-metrics-pill' && ch.querySelector('button')
-        );
-      }
-    }
-    if (!modelWrap) return;
-
-    let ring = document.getElementById('ag-claude-ctx-ring');
-    let newlyInserted = false;
-    if (!ring) {
-      newlyInserted = true;
-      ring = document.createElement('button');
-      ring.id = 'ag-claude-ctx-ring';
-      ring.type = 'button';
-      ring.setAttribute('data-no-drag', '');
-      ring.setAttribute('data-ag-i18n-ignore', '1');
-      ring.setAttribute('data-open', quotaPopoverOpen ? 'true' : 'false');
-      ring.setAttribute('aria-label', L('上下文与套餐使用限额', 'Context window & plan usage'));
-      ring.innerHTML =
-        '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true">' +
-        '<circle class="ag-ctx-ring-track" cx="10" cy="10" r="7" fill="none" stroke-width="2.15"/>' +
-        `<circle class="ag-ctx-ring-arc" cx="10" cy="10" r="7" fill="none" stroke-width="2.15" stroke-linecap="round" stroke-dasharray="${RING_CIRC.toFixed(
-          2
-        )}" stroke-dashoffset="${RING_CIRC.toFixed(2)}"/>` +
-        '</svg>';
-      ring.addEventListener('pointerenter', () => {
-        if (!quotaPopoverOpen && !cachedQuotaGroups) {
-          fetchQuotaSummary(false);
-        }
-        if (quotaPopoverOpen) {
-          clearQuotaHoverTimers();
-        } else {
-          scheduleQuotaHoverOpen();
-        }
-      });
-      ring.addEventListener('pointerleave', () => {
-        if (quotaPopoverOpen) {
-          scheduleQuotaHoverClose();
-        } else {
-          clearQuotaHoverTimers();
-        }
-      });
-      ring.addEventListener('click', (e) => {
-        e.stopPropagation();
-        clearQuotaHoverTimers();
-        if (quotaPopoverOpen) {
-          if (!quotaPopoverPinned) {
-            quotaPopoverPinned = true;
-            const pop = document.getElementById('ag-claude-quota-popover');
-            if (pop) pop.setAttribute('data-pinned', 'true');
-          } else {
-            closeQuotaPopover();
-          }
-        } else {
-          openQuotaPopover({ pinned: true });
-        }
-      });
-    }
-
-    if (modelWrap.nextElementSibling !== ring) {
-      modelWrap.insertAdjacentElement('afterend', ring);
-      newlyInserted = true;
-    }
-
-    updateComposerRingVisuals();
-
-    if (!quotaWarmupDone && discoverQuotaService(false)) {
-      quotaWarmupDone = true;
-      later(() => {
-        if (!disposed && FEAT.contextRing && (!cachedQuotaGroups || lastQuotaFetchTs === 0)) {
-          fetchQuotaSummary(false);
-        }
-      }, 120);
-    }
-
-    if (newlyInserted && typeof window.__ag_ensure_metrics_pill_fn === 'function') {
-      frame(() => {
-        if (typeof window.__ag_ensure_metrics_pill_fn === 'function') {
-          window.__ag_ensure_metrics_pill_fn(true);
-        }
-      });
-    }
-  }
-
-  const onOutsidePopoverPointerDown = (e) => {
-    if (!quotaPopoverOpen) return;
-    const pop = document.getElementById('ag-claude-quota-popover');
-    const ring = document.getElementById('ag-claude-ctx-ring');
-    if ((pop && pop.contains(e.target)) || (ring && ring.contains(e.target))) return;
-    closeQuotaPopover();
-  };
-  const onPopoverKeyDown = (e) => {
-    if (quotaPopoverOpen && e.key === 'Escape') {
-      closeQuotaPopover();
-    }
-  };
   const onWindowResizePopover = () => {
-    if (quotaPopoverOpen) positionQuotaPopover();
     if (modelPopoverOpen) positionModelPopovers();
   };
-  document.addEventListener('pointerdown', onOutsidePopoverPointerDown, true);
-  document.addEventListener('keydown', onPopoverKeyDown, true);
   window.addEventListener('resize', onWindowResizePopover);
 
   /* ==========================================================================
@@ -4431,7 +3934,6 @@
     const btn = btnEl || findModelTriggerBtn();
     const api = discoverModelSelectorApi(btn);
     if (!api) return false;
-    if (quotaPopoverOpen) closeQuotaPopover();
     if (api.open && typeof api.setIsOpen === 'function') {
       try {
         api.setIsOpen(false);
@@ -8460,9 +7962,9 @@
    *       text nodes & title/placeholder/aria-label attributes with zero page reload.
    * ========================================================================== */
   const UX_I18N_BASE_EXCLUDE =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-navigator-turn"], .msg-body, #raw, #swarm-title, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-navigator-turn"], .msg-body, #raw, #swarm-title, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
   const UX_I18N_ATTR_EXCLUDE =
-    'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-claude-quota-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
+    'code, pre, kbd, samp, style, script, noscript, [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="skill-scope-item-pill"], bdi.context-scope-mention, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip, [data-ag-i18n-ignore="1"], #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, [data-testid="model-selector-trigger"], [data-testid="permissions-selector-trigger"]';
   let uxI18nObserver = null;
   let uxI18nFlushTimer = 0;
   let uxI18nDirtyRoots = new Set();
@@ -9475,14 +8977,6 @@
           'Compact 7-model primary list with dedicated Thinking effort & More models flyouts'
         ],
         [
-          'claudeUxContextRing',
-          'contextRing',
-          '上下文圆环与套餐限额浮层 (◎)',
-          'Context Ring & Plan Usage Popover (◎)',
-          '模型旁显示占用圆环，点击查看 5 小时 / 每周真实限额与一键压缩',
-          'Shows context ring beside the model selector with live 5-hour / weekly quotas and one-click Compact'
-        ],
-        [
           'claudeUxStepUnfold',
           'stepUnfold',
           '自动展开回合步骤折叠',
@@ -10022,8 +9516,6 @@
       }
       syncSettingsStatsGroup();
       if (modelPopoverOpen) renderModelPopovers();
-      if (quotaPopoverOpen) renderQuotaPopoverBody();
-      updateComposerRingVisuals();
       if (typeof window.__ag_render_metrics === 'function' && window.__ag_last_metrics) {
         try {
           window.__ag_render_metrics(window.__ag_last_metrics);
@@ -10050,19 +9542,6 @@
       else syncCustomizationsEnhancement();
     } else if (featKey === 'modelMenu' && !on) {
       closeClaudeModelPopover();
-    } else if (featKey === 'contextRing') {
-      if (!on) {
-        const ring = document.getElementById('ag-claude-ctx-ring');
-        if (ring) ring.remove();
-        closeQuotaPopover();
-        const tt = document.getElementById('ag-live-metrics-tooltip');
-        if (tt) tt.removeAttribute('data-ag-pinned');
-      }
-      if (typeof window.__ag_render_metrics === 'function' && window.__ag_last_metrics) {
-        try {
-          window.__ag_render_metrics(window.__ag_last_metrics);
-        } catch {}
-      }
     } else if (featKey === 'stepUnfold' && !on) {
       document.querySelectorAll('[data-ag-inline-stream]').forEach((el) => el.removeAttribute('data-ag-inline-stream'));
     } else if (featKey === 'runningTimer' && !on) {
@@ -12642,7 +12121,7 @@
         !el ||
         !el.isConnected ||
         el.closest(
-          '#ag-claude-project-modal, #ag-claude-projects-view, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-claude-quota-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu'
+          '#ag-claude-project-modal, #ag-claude-projects-view, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu'
         )
       ) {
         continue;
@@ -12714,8 +12193,7 @@
       (e.target && e.target.closest && e.target.closest('[data-ag-recent-rename-input]')) ||
       document.getElementById('ag-recent-row-menu') ||
       recentsPopoverOpen ||
-      modelPopoverOpen ||
-      quotaPopoverOpen
+      modelPopoverOpen
     ) {
       return;
     }
@@ -16958,11 +16436,6 @@
         fetchQuotaSummary(false);
       }
       renderOverviewPanel(false);
-    } else if (quotaPopoverOpen) {
-      if (!cachedQuotaGroups && discoverQuotaService(false)) {
-        fetchQuotaSummary(false);
-      }
-      renderQuotaPopoverBody();
     }
   }
   window.addEventListener('focus', onQuotaVisibilityOrFocus);
@@ -17087,7 +16560,7 @@
   }
 
   const OWN_SEL =
-    '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, #ag-claude-ctx-ring, #ag-claude-quota-popover, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, .ag-claude-inline-editor, .ag-claude-folder-badges, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, .ag-recents-hdr-btn, #ag-recents-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, #ag-claude-projects-nav-btn, #ag-claude-projects-view, #ag-claude-project-modal, .ag-code-fold-toggle, .ag-code-fold-bar, #ag-claude-ov-sections';
+    '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, .ag-claude-inline-editor, .ag-claude-folder-badges, #ag-claude-recent-section, #ag-recent-hover-card, #ag-folder-status-popover, #ag-recent-row-menu, #ag-recent-row-submenu, #ag-project-action-menu, .ag-recents-hdr-btn, #ag-recents-popover, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, #ag-claude-projects-nav-btn, #ag-claude-projects-view, #ag-claude-project-modal, .ag-code-fold-toggle, .ag-code-fold-bar, #ag-claude-ov-sections';
   const CLASS_WATCH_SEL =
     '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';
 
@@ -17251,8 +16724,6 @@
     compactedMetaByCid.clear();
     compactedStaleSigByCid.clear();
     document.removeEventListener('click', onDocClick, true);
-    document.removeEventListener('pointerdown', onOutsidePopoverPointerDown, true);
-    document.removeEventListener('keydown', onPopoverKeyDown, true);
     document.removeEventListener('pointerdown', onModelTriggerPointerDown, true);
     document.removeEventListener('mousedown', onModelTriggerSwallowMouseClick, true);
     document.removeEventListener('click', onModelTriggerSwallowMouseClick, true);
@@ -17356,7 +16827,7 @@
     }
     document
       .querySelectorAll(
-        '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, #ag-claude-ctx-ring, #ag-claude-quota-popover, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-recent-hover-card'
+        '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, #ag-recent-hover-card'
       )
       .forEach((el) => el.remove());
     document

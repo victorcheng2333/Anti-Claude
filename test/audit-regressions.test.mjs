@@ -3909,7 +3909,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     window.__ag_last_metrics = payload;
   };
   window.ctx = {
-    modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: true },
+    modules: { i18n: false, claudeUxOverviewPanel: true },
     onCleanup: () => {}
   };
   window.eval(customJsSrc);
@@ -4510,7 +4510,7 @@ test('[Quota Rate Limiting] defaults to cache-first on mount/focus, skips idle p
   };
   window.__agProjectCall = async () => ({ ok: true, workspace: null, rules: [], skills: { total: 0, items: [] }, agents: { total: 0, items: [] }, connectors: [] });
   window.ctx = {
-    modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: true },
+    modules: { i18n: false, claudeUxOverviewPanel: true },
     onCleanup: () => {}
   };
   window.eval(customJsSrc);

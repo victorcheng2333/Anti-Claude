@@ -640,8 +640,6 @@
   function hasCompetingMetricsPopoverOpen() {
     const modelPop = document.getElementById('ag-claude-model-popover');
     if (modelPop && modelPop.getAttribute('data-open') === 'true') return true;
-    const quotaPop = document.getElementById('ag-claude-quota-popover');
-    if (quotaPop && quotaPop.getAttribute('data-open') === 'true') return true;
     return false;
   }
 
