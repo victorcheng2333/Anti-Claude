@@ -125,10 +125,12 @@
       zoomShortcuts: true,
       hideOnClose: true,
       customCss: true,
-      customJs: true
+      customJs: true,
+      nativeUiPreview: false
     },
     boot.modules || {}
   );
+  const NATIVE_UI_PREVIEW = Boolean(MODULES.nativeUiPreview);
   const SELECTORS = Object.assign(
     {
       inputBoxId: 'antigravity.agentSidePanelInputBox',
@@ -231,6 +233,8 @@
   window.__agProjectCall = null;
   window.__ag_project_rpc_resolve = null;
   window.__ag_custom_js_mounted = false;
+  window.__ag_native_ui_preview = false;
+  window.__ag_set_native_ui_preview = null;
 
   if (!window.__ag_orig_text_map) {
     window.__ag_orig_text_map = new WeakMap();
@@ -370,12 +374,10 @@
     } catch {}
   }
 
-  /* Lossless teardown when user/config.json sets enabled: false */
-  if (!ENABLED) {
-    runtimeDisposed = true;
-    window.__ag_rpc_session_id = '';
-    window.__ag_watched_cascade_id = '';
-    for (const id of ['ag-custom-fonts', 'ag-user-theme-vars', 'antigravity-user-custom-style', 'ag-live-metrics-pill', 'ag-live-metrics-tooltip']) {
+  function teardownAllInjectedUi(includePreviewShell = false) {
+    const ids = ['ag-custom-fonts', 'ag-user-theme-vars', 'antigravity-user-custom-style', 'ag-live-metrics-pill', 'ag-live-metrics-tooltip'];
+    if (includePreviewShell) ids.push('ag-native-preview-style', 'ag-native-preview-pill');
+    for (const id of ids) {
       const el = document.getElementById(id);
       if (el) el.remove();
     }
@@ -392,8 +394,183 @@
     }
     if (document.body) restoreAllTranslations(document.body);
     window.__ag_resolved_theme_mode = null;
+  }
+
+  function installProjectRpcBridge() {
+    if (IS_SWARM_PLUGIN_FRAME) return;
+    window.__ag_rpc_session_id = RPC_SESSION_ID;
+    if (!(window.__ag_project_rpc_pending instanceof Map)) {
+      window.__ag_project_rpc_pending = new Map();
+    }
+    let rpcSeq = window.__ag_project_rpc_seq || 0;
+    window.__ag_project_rpc_resolve = (reqId, result) => {
+      const pending = window.__ag_project_rpc_pending.get(reqId);
+      if (!pending) return;
+      window.__ag_project_rpc_pending.delete(reqId);
+      clearTimeout(pending.timer);
+      pending.resolve(result);
+    };
+    window.__agProjectCall = (action, payload = {}, timeoutMs = 125000) => {
+      if (runtimeDisposed || !ENABLED || typeof window.__agProjectRpc !== 'function') {
+        return Promise.resolve({ ok: false, error: 'rpc_unavailable' });
+      }
+      const reqId = `prpc_${Date.now()}_${++rpcSeq}`;
+      window.__ag_project_rpc_seq = rpcSeq;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          window.__ag_project_rpc_pending.delete(reqId);
+          resolve({ ok: false, error: 'rpc_timeout' });
+        }, timeoutMs);
+        window.__ag_project_rpc_pending.set(reqId, { resolve, timer });
+        try {
+          window.__agProjectRpc(JSON.stringify({ reqId, action, payload, token: RPC_TOKEN }));
+        } catch (err) {
+          clearTimeout(timer);
+          window.__ag_project_rpc_pending.delete(reqId);
+          resolve({ ok: false, error: String(err?.message || err) });
+        }
+      });
+    };
+  }
+
+  function installMacHideOnClose() {
+    if (IS_SWARM_PLUGIN_FRAME || DETECTED_OS !== 'darwin' || !window.electronNative) return;
+    let hideOnCloseEnabled = MODULES.hideOnClose !== false;
+    let hostWindowCount =
+      typeof boot.hostWindowCount === 'number' && boot.hostWindowCount >= 1
+        ? boot.hostWindowCount
+        : typeof window.__ag_host_window_count === 'number' && window.__ag_host_window_count >= 1
+          ? window.__ag_host_window_count
+          : 1;
+    let allowUnloadUntil = 0;
+    let closeIntentUntil = 0;
+    let lastHideRpcAt = 0;
+
+    window.__ag_host_window_count = hostWindowCount;
+    window.__ag_set_host_window_count = (count) => {
+      if (typeof count === 'number' && count >= 1) {
+        hostWindowCount = count;
+        window.__ag_host_window_count = count;
+      }
+    };
+    window.__ag_set_hide_on_close = (on) => {
+      hideOnCloseEnabled = Boolean(on);
+    };
+    window.__ag_allow_next_unload = (ms = 2000) => {
+      allowUnloadUntil = Date.now() + Math.max(200, Number(ms) || 2000);
+    };
+
+    const onHideCloseKeydown = (ev) => {
+      const key = String(ev.key || '').toLowerCase();
+      /* Allow Cmd+R / Cmd+Shift+R / F5 reloads to pass through beforeunload untouched */
+      if ((ev.metaKey && !ev.ctrlKey && !ev.altKey && key === 'r') || ev.key === 'F5') {
+        allowUnloadUntil = Date.now() + 2000;
+        closeIntentUntil = 0;
+        return;
+      }
+      /* Cmd+W by produced character; non-Latin layouts fall back to the physical W key like AppKit does */
+      const isLatinKey = /^[\x20-\x7e]$/.test(key);
+      if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && (key === 'w' || (!isLatinKey && ev.code === 'KeyW'))) {
+        closeIntentUntil = Date.now() + 1500;
+      }
+    };
+
+    const onHideBeforeUnload = (ev) => {
+      if (runtimeDisposed || !ENABLED || !hideOnCloseEnabled) return;
+      if (window.sshRemote) return;
+      if (Date.now() < allowUnloadUntil) return;
+      /*
+       * Only a user close (Cmd+W just pressed) may be turned into a hide. Host-driven reloads and
+       * navigations (e.g. the language server restarting on a new port) must always go through.
+       */
+      if (Date.now() > closeIntentUntil) return;
+      if (hostWindowCount > 1) return;
+      /* Never trap window close if the daemon RPC bridge is unavailable */
+      if (typeof window.__agProjectRpc !== 'function' || typeof window.__agProjectCall !== 'function') return;
+
+      ev.preventDefault();
+      ev.returnValue = '';
+      closeIntentUntil = 0;
+
+      const now = Date.now();
+      if (now - lastHideRpcAt >= 300) {
+        lastHideRpcAt = now;
+        window.__agProjectCall('hideHostWindow', {}, 3000).catch(() => {});
+      }
+    };
+
+    window.__ag_hide_on_close_keydown_fn = onHideCloseKeydown;
+    window.__ag_hide_on_close_beforeunload_fn = onHideBeforeUnload;
+    window.addEventListener('keydown', onHideCloseKeydown, true);
+    window.addEventListener('beforeunload', onHideBeforeUnload);
+    window.__ag_cleanup_fns.push(() => {
+      try {
+        window.removeEventListener('keydown', onHideCloseKeydown, true);
+      } catch {}
+      try {
+        window.removeEventListener('beforeunload', onHideBeforeUnload);
+      } catch {}
+    });
+  }
+
+  /* Lossless teardown when user/config.json sets enabled: false */
+  if (!ENABLED) {
+    runtimeDisposed = true;
+    window.__ag_rpc_session_id = '';
+    window.__ag_watched_cascade_id = '';
+    teardownAllInjectedUi(true);
     return null;
   }
+
+  /* Allow user/custom.js to switch Native UI Preview mode cleanly by re-running runBoot */
+  const setNativeUiPreview = (nextOn) => {
+    const nextBool = Boolean(nextOn);
+    const nextBoot = Object.assign({}, boot, {
+      modules: Object.assign({}, MODULES, { nativeUiPreview: nextBool })
+    });
+    runBoot(nextBoot, false);
+  };
+  window.__ag_set_native_ui_preview = setNativeUiPreview;
+
+  /* Native UI Preview mode: strip all injected styles/vars/i18n/metrics, keep only the lightweight restore shell */
+  if (NATIVE_UI_PREVIEW) {
+    window.__ag_native_ui_preview = true;
+    window.__ag_watched_cascade_id = '';
+    teardownAllInjectedUi(false);
+    if (!IS_SWARM_PLUGIN_FRAME) {
+      installProjectRpcBridge();
+      installMacHideOnClose();
+      window.__AG_PATCH_CTX__ = {
+        version: PATCH_VERSION,
+        platform: DETECTED_OS,
+        config: boot.config || {},
+        modules: MODULES,
+        features: MODULES,
+        themeVars: THEME_VARS,
+        darkThemeVars: DARK_THEME_VARS,
+        dict: DICT,
+        nativeUiPreview: true,
+        setNativeUiPreview,
+        onCleanup(fn) {
+          if (typeof fn === 'function') window.__ag_cleanup_fns.push(fn);
+        }
+      };
+      if (MODULES.customJs && boot.customJs && typeof boot.customJs === 'string' && boot.customJs.trim()) {
+        try {
+          const fn = new Function('ctx', 'boot', boot.customJs);
+          fn(window.__AG_PATCH_CTX__, window.__AG_PATCH_CTX__);
+        } catch (err) {
+          console.error('[Anti-Claude] Error in user/custom.js (preview mode):', err);
+        }
+      }
+    }
+    return null;
+  }
+
+  const stalePreviewStyle = document.getElementById('ag-native-preview-style');
+  if (stalePreviewStyle) stalePreviewStyle.remove();
+  const stalePreviewPill = document.getElementById('ag-native-preview-pill');
+  if (stalePreviewPill) stalePreviewPill.remove();
 
   document.documentElement.setAttribute('data-ag-os', DETECTED_OS);
 
@@ -544,84 +721,7 @@
   }
 
   /* macOS hide-on-close: intercept closing the last local Hub window (red X / Cmd+W) and hide the app natively instead of destroying the renderer */
-  if (!IS_SWARM_PLUGIN_FRAME && DETECTED_OS === 'darwin' && window.electronNative) {
-    let hideOnCloseEnabled = MODULES.hideOnClose !== false;
-    let hostWindowCount =
-      typeof boot.hostWindowCount === 'number' && boot.hostWindowCount >= 1
-        ? boot.hostWindowCount
-        : typeof window.__ag_host_window_count === 'number' && window.__ag_host_window_count >= 1
-          ? window.__ag_host_window_count
-          : 1;
-    let allowUnloadUntil = 0;
-    let closeIntentUntil = 0;
-    let lastHideRpcAt = 0;
-
-    window.__ag_host_window_count = hostWindowCount;
-    window.__ag_set_host_window_count = (count) => {
-      if (typeof count === 'number' && count >= 1) {
-        hostWindowCount = count;
-        window.__ag_host_window_count = count;
-      }
-    };
-    window.__ag_set_hide_on_close = (on) => {
-      hideOnCloseEnabled = Boolean(on);
-    };
-    window.__ag_allow_next_unload = (ms = 2000) => {
-      allowUnloadUntil = Date.now() + Math.max(200, Number(ms) || 2000);
-    };
-
-    const onHideCloseKeydown = (ev) => {
-      const key = String(ev.key || '').toLowerCase();
-      /* Allow Cmd+R / Cmd+Shift+R / F5 reloads to pass through beforeunload untouched */
-      if ((ev.metaKey && !ev.ctrlKey && !ev.altKey && key === 'r') || ev.key === 'F5') {
-        allowUnloadUntil = Date.now() + 2000;
-        closeIntentUntil = 0;
-        return;
-      }
-      /* Cmd+W by produced character; non-Latin layouts fall back to the physical W key like AppKit does */
-      const isLatinKey = /^[\x20-\x7e]$/.test(key);
-      if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && (key === 'w' || (!isLatinKey && ev.code === 'KeyW'))) {
-        closeIntentUntil = Date.now() + 1500;
-      }
-    };
-
-    const onHideBeforeUnload = (ev) => {
-      if (runtimeDisposed || !ENABLED || !hideOnCloseEnabled) return;
-      if (window.sshRemote) return;
-      if (Date.now() < allowUnloadUntil) return;
-      /*
-       * Only a user close (Cmd+W just pressed) may be turned into a hide. Host-driven reloads and
-       * navigations (e.g. the language server restarting on a new port) must always go through.
-       */
-      if (Date.now() > closeIntentUntil) return;
-      if (hostWindowCount > 1) return;
-      /* Never trap window close if the daemon RPC bridge is unavailable */
-      if (typeof window.__agProjectRpc !== 'function' || typeof window.__agProjectCall !== 'function') return;
-
-      ev.preventDefault();
-      ev.returnValue = '';
-      closeIntentUntil = 0;
-
-      const now = Date.now();
-      if (now - lastHideRpcAt >= 300) {
-        lastHideRpcAt = now;
-        window.__agProjectCall('hideHostWindow', {}, 3000).catch(() => {});
-      }
-    };
-
-    window.__ag_hide_on_close_keydown_fn = onHideCloseKeydown;
-    window.__ag_hide_on_close_beforeunload_fn = onHideBeforeUnload;
-    window.addEventListener('keydown', onHideCloseKeydown, true);
-    window.addEventListener('beforeunload', onHideBeforeUnload);
-    window.__ag_cleanup_fns.push(() => {
-      try {
-        window.removeEventListener('keydown', onHideCloseKeydown, true);
-      } catch {}
-      try {
-        window.removeEventListener('beforeunload', onHideBeforeUnload);
-      } catch {}
-    });
-  }
+  installMacHideOnClose();
 
   /* Composer live metrics pill (#ag-live-metrics-pill) & route observer */
   const MIDDLE_ENTER_BOTTOM_PX = 165;
@@ -1051,41 +1151,7 @@
   }
 
   /* Local project context RPC bridge (via daemon CDP binding __agProjectRpc) */
-  if (!IS_SWARM_PLUGIN_FRAME) {
-    window.__ag_rpc_session_id = RPC_SESSION_ID;
-    if (!(window.__ag_project_rpc_pending instanceof Map)) {
-      window.__ag_project_rpc_pending = new Map();
-    }
-    let rpcSeq = window.__ag_project_rpc_seq || 0;
-    window.__ag_project_rpc_resolve = (reqId, result) => {
-      const pending = window.__ag_project_rpc_pending.get(reqId);
-      if (!pending) return;
-      window.__ag_project_rpc_pending.delete(reqId);
-      clearTimeout(pending.timer);
-      pending.resolve(result);
-    };
-    window.__agProjectCall = (action, payload = {}, timeoutMs = 125000) => {
-      if (runtimeDisposed || !ENABLED || typeof window.__agProjectRpc !== 'function') {
-        return Promise.resolve({ ok: false, error: 'rpc_unavailable' });
-      }
-      const reqId = `prpc_${Date.now()}_${++rpcSeq}`;
-      window.__ag_project_rpc_seq = rpcSeq;
-      return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          window.__ag_project_rpc_pending.delete(reqId);
-          resolve({ ok: false, error: 'rpc_timeout' });
-        }, timeoutMs);
-        window.__ag_project_rpc_pending.set(reqId, { resolve, timer });
-        try {
-          window.__agProjectRpc(JSON.stringify({ reqId, action, payload, token: RPC_TOKEN }));
-        } catch (err) {
-          clearTimeout(timer);
-          window.__ag_project_rpc_pending.delete(reqId);
-          resolve({ ok: false, error: String(err?.message || err) });
-        }
-      });
-    };
-  }
+  installProjectRpcBridge();
 
   /* Host compatibility registry.
      Every private Antigravity surface the patch leans on (DOM hooks, React fiber props, preload bridges, Redux
@@ -1291,6 +1357,8 @@
     syncPreset: syncThemeMode,
     ensureMetricsPill,
     compat,
+    nativeUiPreview: false,
+    setNativeUiPreview,
     onCleanup(fn) {
       if (typeof fn === 'function') {
         window.__ag_cleanup_fns.push(fn);

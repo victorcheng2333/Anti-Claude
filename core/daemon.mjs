@@ -99,7 +99,8 @@ const ALLOWED_UI_MODULE_KEYS = new Set([
   'claudeUxCustomizations',
   'claudeUxCodeFold',
   'claudeUxOverviewPanel',
-  'claudeUxZhTitleFix'
+  'claudeUxZhTitleFix',
+  'nativeUiPreview'
 ]);
 const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 const VALID_UI_FONT_SIZES = new Set(['12', '13', '14', '15', '16']);
@@ -5396,7 +5397,7 @@ export async function attachTarget(page, endpoint, opts = {}) {
         ? ` && window.__ag_rpc_session_id === ${JSON.stringify(entry.rpcSessionId)}`
         : '';
     const probe = await evalInHostContext(
-      `Boolean(document.getElementById("ag-custom-fonts"))${sessionCheck} && (!document.body || !${needCustomJs} || Boolean(window.__ag_custom_js_mounted))`,
+      `(Boolean(document.getElementById("ag-custom-fonts")) || Boolean(window.__ag_native_ui_preview))${sessionCheck} && (!document.body || !${needCustomJs} || Boolean(window.__ag_custom_js_mounted))`,
       true
     ).catch(() => null);
     if (probe?.result?.result?.value === false) {
@@ -5913,7 +5914,9 @@ async function runVerifyOnce() {
   };
 
   let { themeStyle, customStyle, hostPages } = await inspectLiveStyles();
-  const stylesReady = () => themeStyle.present && (!activeConfig.modules.customCss || customStyle.present);
+  const nativePreviewOn = Boolean(activeConfig.modules.nativeUiPreview);
+  const stylesReady = () =>
+    nativePreviewOn || (themeStyle.present && (!activeConfig.modules.customCss || customStyle.present));
   if (hostPages > 0 && activeConfig.enabled && !stylesReady()) {
     for (let i = 0; i < 4 && !stylesReady(); i++) {
       await new Promise((r) => setTimeout(r, 350));
@@ -5941,6 +5944,7 @@ async function runVerifyOnce() {
   const ok =
     reachable &&
     (!activeConfig.enabled ||
+      nativePreviewOn ||
       (themeStyle.present && (!activeConfig.modules.customCss || customStyle.present)));
 
   console.log(
