@@ -2595,7 +2595,8 @@
     'onEditCustomModel', 'bestOfNConfig', 'contextWindow', 'isModelListLoading', 'finalFocus', 'footerExtra',
     'orchestratorPick', 'children', 'groups', 'effortIndex', 'orchestratorPlanners', 'orchestratorPlannerIndex',
     'orchestratorDefaultPlanner', 'orchestratorExecutors', 'lockedReason', 'tooltipNote',
-    'locked', 'hideThinkingEffort'
+    'locked', 'hideThinkingEffort',
+    'hasModelIcons', 'emptyMessage', 'hidePlanAndUsage', 'hideHeaderRefresh', 'showModelQuota', 'isModePresetsActive'
   ]);
   let bypassNativeModelTriggerUntil = 0;
 
@@ -2803,6 +2804,7 @@
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bneon\b/i.test(f.baseName)),
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bcarbon\b/i.test(f.baseName)),
       () => nonOrchFamilies.find((f) => /^gemini\b.*\bhydrogen\b/i.test(f.baseName)),
+      () => nonOrchFamilies.find((f) => /^gemini\b.*\bhelium\b/i.test(f.baseName)),
       () => allOrchFamilies.find((f) => /\bneon\b/i.test(f.baseName)),
       () => {
         const strip = (s) => String(s || '').replace(/^Orchestrator\s*·\s*/i, '');
@@ -4182,7 +4184,7 @@
       if (t) t.focus();
       return;
     }
-    if (plain && /^[1-7]$/.test(e.key)) {
+    if (plain && /^[1-8]$/.test(e.key)) {
       const inEditable = Boolean(
         active &&
           (active.isContentEditable ||
@@ -8989,8 +8991,8 @@
           'modelMenu',
           '分层模型选择器 (⌘/)',
           'Layered Model Picker (⌘/)',
-          '精简主列表为 7 款主力模型，独立拆分思考强度与更多模型二级菜单',
-          'Compact 7-model primary list with dedicated Thinking effort & More models flyouts'
+          '精简主列表为 8 款主力模型，独立拆分思考强度与更多模型二级菜单',
+          'Compact 8-model primary list with dedicated Thinking effort & More models flyouts'
         ],
         [
           'claudeUxStepUnfold',
@@ -9281,15 +9283,50 @@
       </div>`;
   }
 
+  const SVG_SETTINGS_CLAUDE_UX_ICON =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" class="shrink-0 transition-colors ag-settings-nav-ico"><path d="M440-120v-240h60v90h340v60H500v90h-60Zm-320-90v-60h230v60H120Zm170-150v-90H120v-60h170v-90h60v240h-60Zm150-90v-60h400v60H440Zm170-150v-240h60v90h170v60H670v90h-60Zm-490-90v-60h400v60H120Z"/></svg>';
+
+  const SVG_SETTINGS_STATS_ICON =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" class="shrink-0 transition-colors ag-settings-nav-ico"><path d="M180-180v-280h130v280H180Zm235 0v-600h130v600H415Zm235 0v-420h130v420H650Z"/></svg>';
+
+  function renderClaudeUxNavBtnHtml(active = false) {
+    const icoCls = active
+      ? 'text-foreground'
+      : 'text-muted-foreground group-hover/nav-item:text-foreground';
+    const lblCls = active
+      ? 'transition-colors select-none truncate flex-1 text-foreground'
+      : 'transition-colors select-none truncate flex-1 text-secondary-foreground group-hover/nav-item:text-foreground';
+    return `${SVG_SETTINGS_CLAUDE_UX_ICON.replace(
+      'ag-settings-nav-ico',
+      `ag-settings-nav-ico ${icoCls}`
+    )}<span class="${lblCls}">${L('界面增强', 'UI Enhancements')}</span>`;
+  }
+
+  function syncClaudeUxNavBtnState(active) {
+    if (!settingsNavBtn) return;
+    const ico = settingsNavBtn.querySelector('.ag-settings-nav-ico');
+    const lbl = settingsNavBtn.querySelector('span');
+    if (ico) {
+      ico.classList.toggle('text-foreground', active);
+      ico.classList.toggle('text-muted-foreground', !active);
+      ico.classList.toggle('group-hover/nav-item:text-foreground', !active);
+    }
+    if (lbl) {
+      lbl.classList.toggle('text-foreground', active);
+      lbl.classList.toggle('text-secondary-foreground', !active);
+      lbl.classList.toggle('group-hover/nav-item:text-foreground', !active);
+    }
+  }
+
   function renderSettingsPanelContent(panel) {
     if (!panel) return;
     panel.setAttribute('aria-label', L('界面增强设置', 'UI Enhancements Settings'));
     panel.innerHTML = `
       <div class="ag-cux-settings-wrap">
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
-          <div>
+        <div class="ag-cux-settings-hdr">
+          <div style="min-width:0">
             <h2 class="text-2xl m-0" style="color:var(--foreground)">${L('界面增强', 'UI Enhancements')}</h2>
-            <div class="ag-cux-settings-desc" style="margin-top:4px">${L(
+            <div class="ag-cux-settings-subtitle">${L(
               '管理 Anti-Claude 语言、视觉、过程流与侧边栏效率模块，点击开关即时生效并跨重启自动记忆。',
               'Configure Anti-Claude language, layout, execution stream, and sidebar modules. Changes apply immediately and persist across restarts.'
             )}</div>
@@ -9525,7 +9562,8 @@
     if (featKey === 'i18n') {
       applyUiI18nState(on);
       if (settingsNavBtn) {
-        settingsNavBtn.innerHTML = `<span class="truncate">${L('界面增强', 'UI Enhancements')}</span>`;
+        const navActive = Boolean(settingsSidebarRef && settingsSidebarRef.hasAttribute('data-ag-claude-nav-open'));
+        settingsNavBtn.innerHTML = renderClaudeUxNavBtnHtml(navActive);
       }
       if (settingsPanelEl && !settingsPanelEl.hidden) {
         renderSettingsPanelContent(settingsPanelEl);
@@ -9820,6 +9858,7 @@
     if (settingsNavBtn) {
       settingsNavBtn.classList.remove('bg-sidebar-secondary');
       settingsNavBtn.removeAttribute('aria-current');
+      syncClaudeUxNavBtnState(false);
     }
     if (settingsPanelEl) settingsPanelEl.hidden = true;
   }
@@ -9842,6 +9881,7 @@
     settingsRightRef.setAttribute('data-ag-claude-settings-open', 'true');
     settingsNavBtn.classList.add('bg-sidebar-secondary');
     settingsNavBtn.setAttribute('aria-current', 'page');
+    syncClaudeUxNavBtnState(true);
     syncSettingsStatsGroup(settingsSidebarRef);
 
     if (!settingsPanelEl || settingsPanelEl.parentElement !== settingsRightRef) {
@@ -9954,7 +9994,10 @@
       wrap.className = navWrapCls;
       wrap.innerHTML = `<button type="button" id="ag-settings-stats-toggle" data-testid="settings-nav-item-Stats" class="${escapeHtml(navBtnCls)} ag-settings-stats-toggle" aria-expanded="${
         settingsStatsOpen ? 'true' : 'false'
-      }"><span class="transition-colors select-none truncate flex-1 ag-settings-stats-lbl">${L('统计', 'Stats')}</span><span class="ag-settings-stats-chev" aria-hidden="true">${SVG_SETTINGS_CHEVRON}</span></button>`;
+      }">${SVG_SETTINGS_STATS_ICON.replace(
+        'ag-settings-nav-ico',
+        'ag-settings-nav-ico text-muted-foreground group-hover/nav-item:text-foreground'
+      )}<span class="transition-colors select-none truncate flex-1 ag-settings-stats-lbl">${L('统计', 'Stats')}</span><span class="ag-settings-stats-chev" aria-hidden="true">${SVG_SETTINGS_CHEVRON}</span></button>`;
       wrap.querySelector('#ag-settings-stats-toggle').addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -9971,9 +10014,16 @@
 
     const statsToggle = settingsStatsBtnWrap.querySelector('#ag-settings-stats-toggle');
     if (statsToggle) {
+      const statsActive = !settingsStatsOpen && (projHasActive || unlinkedHasActive);
       statsToggle.setAttribute('aria-expanded', settingsStatsOpen ? 'true' : 'false');
       statsToggle.setAttribute('data-open', settingsStatsOpen ? 'true' : 'false');
-      statsToggle.classList.toggle('bg-sidebar-secondary', !settingsStatsOpen && (projHasActive || unlinkedHasActive));
+      statsToggle.classList.toggle('bg-sidebar-secondary', statsActive);
+      const ico = statsToggle.querySelector('.ag-settings-nav-ico');
+      if (ico) {
+        ico.classList.toggle('text-foreground', statsActive);
+        ico.classList.toggle('text-muted-foreground', !statsActive);
+        ico.classList.toggle('group-hover/nav-item:text-foreground', !statsActive);
+      }
       const lbl = statsToggle.querySelector('.ag-settings-stats-lbl');
       if (lbl) lbl.textContent = L('统计', 'Stats');
     }
@@ -10112,7 +10162,7 @@
     btn.type = 'button';
     btn.setAttribute('data-testid', 'settings-nav-item-ClaudeUX');
     btn.className = (anchorBtn.className || '').replace(/\bbg-sidebar-secondary\b/g, 'hover:bg-sidebar-muted');
-    btn.innerHTML = `<span class="truncate">${L('界面增强', 'UI Enhancements')}</span>`;
+    btn.innerHTML = renderClaudeUxNavBtnHtml(false);
     btn.addEventListener('click', () => openClaudeUxSettingsPane());
     navWrap.appendChild(btn);
 

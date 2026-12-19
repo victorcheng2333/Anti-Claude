@@ -1867,12 +1867,26 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   gap: 0 !important;
 }
 
-/* 分组小标题（设置 / 项目 / 未关联项目）：对齐 Claude #676767 12px Regular 与 22px 大段距 */
+/* 分组小标题（设置 / Preferences / Agent / System / 项目 / 未关联项目）：兼容旧版 px-4.mt-2 与新版 v2.41+ pt-1 / pt-4 */
 [data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4:first-child {
   padding-left: 14px !important;
   padding-right: 14px !important;
   margin-top: 2px !important;
   margin-bottom: 8px !important;
+}
+
+[data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.pt-1 {
+  padding-top: 10px !important;
+  padding-left: 14px !important;
+  padding-right: 14px !important;
+  padding-bottom: 4px !important;
+}
+
+[data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.pt-4 {
+  padding-top: 16px !important;
+  padding-left: 14px !important;
+  padding-right: 14px !important;
+  padding-bottom: 4px !important;
 }
 
 [data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.mt-2 {
@@ -4283,6 +4297,41 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   color: #ECECEA !important;
 }
 
+/* 2.41+ Settings 侧栏图标基准尺寸与对齐 */
+[data-testid="settings-sidebar"] #ag-settings-stats-toggle .ag-settings-nav-ico,
+[data-testid="settings-sidebar"] button[data-testid="settings-nav-item-ClaudeUX"] .ag-settings-nav-ico {
+  width: 16px !important;
+  height: 16px !important;
+  flex-shrink: 0 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary) .ag-settings-nav-ico {
+  color: var(--muted-foreground, #73726C) !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary):hover .ag-settings-nav-ico,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]).bg-sidebar-secondary .ag-settings-nav-ico {
+  color: var(--foreground, #141413) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary) .ag-settings-nav-ico {
+  color: #8E8D88 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]):not(.bg-sidebar-secondary):hover .ag-settings-nav-ico,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]).bg-sidebar-secondary .ag-settings-nav-ico {
+  color: #ECECEA !important;
+}
+
+html body [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary svg,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary svg {
+  color: var(--muted-foreground, #73726C) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"][data-ag-claude-nav-open="true"] button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]).bg-sidebar-secondary svg {
+  color: #8E8D88 !important;
+}
+
 #ag-claude-ux-settings-panel {
   width: 100% !important;
   height: 100% !important;
@@ -4292,12 +4341,32 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 }
 
 .ag-cux-settings-wrap {
-  max-width: 640px !important;
+  max-width: 672px !important;
   margin: 0 auto !important;
-  padding: 28px 32px 44px 32px !important;
+  padding: 24px 24px 44px 24px !important;
   display: flex !important;
   flex-direction: column !important;
   gap: 20px !important;
+}
+
+.ag-cux-settings-hdr {
+  position: relative !important;
+  padding-right: 36px !important;
+  margin-bottom: 2px !important;
+}
+
+.ag-cux-settings-subtitle {
+  font-family: var(--font-sans) !important;
+  font-size: var(--ag-ui-font-size, 13px) !important;
+  font-weight: 400 !important;
+  line-height: 1.48 !important;
+  margin-top: 4px !important;
+  color: var(--muted-foreground, #73726C) !important;
+  -webkit-font-smoothing: antialiased !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-cux-settings-subtitle {
+  color: var(--muted-foreground, #8E8D88) !important;
 }
 
 .ag-cux-settings-group {
@@ -4394,10 +4463,15 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-cux-settings-row + .ag
 }
 
 .ag-cux-toast {
+  position: absolute !important;
+  top: 2px !important;
+  right: 36px !important;
   font-size: 12px !important;
   padding: 3px 9px !important;
   border-radius: 6px !important;
   opacity: 0;
+  pointer-events: none !important;
+  white-space: nowrap !important;
   transition: opacity 160ms ease !important;
 }
 
@@ -7638,8 +7712,8 @@ nav ol li [data-testid="breadcrumb-segment"]:hover {
 [data-testid="settings-sidebar"] #ag-settings-stats-toggle {
   display: flex !important;
   align-items: center !important;
-  justify-content: space-between !important;
-  gap: 8px !important;
+  justify-content: flex-start !important;
+  gap: 10px !important;
   width: 100% !important;
   min-height: 34px !important;
   padding: 6px 10px !important;
@@ -7647,6 +7721,10 @@ nav ol li [data-testid="breadcrumb-segment"]:hover {
   box-sizing: border-box !important;
   cursor: pointer !important;
   user-select: none !important;
+}
+
+[data-testid="settings-sidebar"] #ag-settings-stats-toggle .ag-settings-stats-chev {
+  margin-left: auto !important;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] #ag-settings-stats-toggle:not(.bg-sidebar-secondary) .ag-settings-stats-lbl {
@@ -7709,6 +7787,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   font-weight: 400 !important;
   line-height: calc(var(--ag-ui-font-size, 13px) + 6px) !important;
   letter-spacing: 0 !important;
+  text-transform: none !important;
   color: var(--foreground, #141413) !important;
   -webkit-font-smoothing: antialiased !important;
 }
@@ -7718,6 +7797,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   font-size: var(--ag-ui-font-size, 13px) !important;
   font-weight: 400 !important;
   line-height: calc(var(--ag-ui-font-size, 13px) + 6px) !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
   color: #ECECEA !important;
   -webkit-font-smoothing: antialiased !important;
 }
@@ -7773,8 +7854,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 /* Only hide classified or JS-managed Stats headers/lists once JS confirms the native structure matches */
 [data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.mt-2:not([data-ag-stats-subhdr="1"]):not([data-ag-stats-passthrough="1"]),
 [data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.mt-2:not([data-ag-stats-passthrough="1"]) + div.flex.flex-col.gap-0\.5:not([data-ag-stats-list="1"]),
+[data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.pt-4.pb-0\.5:not([data-ag-stats-subhdr="1"]):not([data-ag-stats-passthrough="1"]),
+[data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.pt-4.pb-0\.5:not([data-ag-stats-passthrough="1"]) + div.flex.flex-col.gap-0\.5:not([data-ag-stats-list="1"]),
 [data-testid="settings-sidebar"] [data-ag-stats-hidden="1"],
 [data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.mt-2[data-ag-stats-subhdr="1"][data-ag-stats-hidden="1"],
+[data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.pt-4.pb-0\.5[data-ag-stats-subhdr="1"][data-ag-stats-hidden="1"],
 [data-testid="settings-sidebar"] div.flex.flex-col.gap-0\.5[data-ag-stats-list="1"][data-ag-stats-hidden="1"] {
   display: none !important;
 }
