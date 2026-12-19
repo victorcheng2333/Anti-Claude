@@ -596,7 +596,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(.agy-sidebar-row[data-
 
 /* 2.1 左栏与右栏正文排版统一（14px / 400 / 0 字距，选中态仅靠胶囊底色区分、不加粗） */
 html body .bg-sidebar :is([data-testid="sidebar-navigation-items"] a, [data-testid="sidebar-navigation-items"] button, [data-testid="settings-button"], [data-testid="conversation-row-sidebar"], .agy-sidebar-row, button[data-testid="project-header"], button[data-project-card="true"]),
-html body .bg-sidebar :is([data-testid="sidebar-navigation-items"] a, [data-testid="sidebar-navigation-items"] button, [data-testid="settings-button"], button[data-testid="project-header"], button[data-project-card="true"]) span.truncate,
+html body .bg-sidebar :is([data-testid="sidebar-navigation-items"] a, [data-testid="sidebar-navigation-items"] button, [data-testid="settings-button"], button[data-testid="project-header"], button[data-project-card="true"]) span.truncate:not(.text-muted-foreground),
 html body .bg-sidebar :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], :not([data-selected="true"])) :is(span.truncate, [class*="truncate"]),
 html body aside :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row) :is(span.truncate, [class*="truncate"]),
 html body .bg-sidebar [data-testid="conversation-row-sidebar"][data-selected="true"],
@@ -626,7 +626,7 @@ html body .bg-sidebar :is([data-active="true"], [data-active=""]) span.truncate 
   [data-testid="settings-button"],
   button[data-testid="project-header"],
   button[data-project-card="true"]
-):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"]) span.truncate,
+):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"]) span.truncate:not(.text-muted-foreground),
 :is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], [data-active="true"], [data-active=""], :hover),
 :is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], [data-active="true"], [data-active=""], :hover) :is(span.truncate, [class*="truncate"]),
 :is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) aside :is([data-testid="conversation-row-sidebar"], .agy-sidebar-row):is([data-selected="true"], [data-active="true"], [data-active=""], :hover) :is(span.truncate, [class*="truncate"]) {
@@ -652,6 +652,63 @@ html body .bg-sidebar :is([data-active="true"], [data-active=""]) span.truncate 
   button[data-project-card="true"]
 ):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"]) svg {
   color: #D8D7D2 !important;
+}
+
+/* 2.1.1 侧栏项目头本机/远程精简（参照 Codex：本机不展示「· This computer」与多余标记，远程替换为线框地球 icon） */
+html body .bg-sidebar button[data-testid="project-header"] [data-testid="project-header-machine"] {
+  display: none !important;
+}
+
+html body .bg-sidebar button[data-testid="project-header"] [data-testid="project-header-name"] {
+  max-width: none !important;
+  flex-shrink: 1 !important;
+}
+
+html body .bg-sidebar button[data-testid="project-header"]:is(
+  [data-project-icon="remote_control"],
+  [data-location-id]:not([data-location-id="local"])
+):not([data-project-icon="cloud"]):not([data-project-icon="archived"]):not([data-project-icon="custom"])
+  [data-testid="project-header-icon"] > span > svg {
+  display: none !important;
+}
+
+html body .bg-sidebar button[data-testid="project-header"]:is(
+  [data-project-icon="remote_control"],
+  [data-location-id]:not([data-location-id="local"])
+):not([data-project-icon="cloud"]):not([data-project-icon="archived"]):not([data-project-icon="custom"])
+  [data-testid="project-header-icon"] > span::before {
+  content: "" !important;
+  display: block !important;
+  width: 15px !important;
+  height: 15px !important;
+  background-color: #8E8D88 !important;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M3 12h18'/%3E%3Cpath d='M12 3a13.5 13.5 0 0 1 0 18a13.5 13.5 0 0 1 0-18'/%3E%3C/svg%3E") center / contain no-repeat !important;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M3 12h18'/%3E%3Cpath d='M12 3a13.5 13.5 0 0 1 0 18a13.5 13.5 0 0 1 0-18'/%3E%3C/svg%3E") center / contain no-repeat !important;
+  transition: background-color 110ms ease !important;
+}
+
+html body .bg-sidebar button[data-testid="project-header"]:is(
+  [data-project-icon="remote_control"],
+  [data-location-id]:not([data-location-id="local"])
+):not([data-project-icon="cloud"]):not([data-project-icon="archived"]):not([data-project-icon="custom"]):hover
+  [data-testid="project-header-icon"] > span::before {
+  background-color: var(--secondary-foreground, #141413) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar button[data-testid="project-header"]:is(
+  [data-project-icon="remote_control"],
+  [data-location-id]:not([data-location-id="local"])
+):not([data-project-icon="cloud"]):not([data-project-icon="archived"]):not([data-project-icon="custom"])
+  [data-testid="project-header-icon"] > span::before {
+  background-color: #8E8D88 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, html body.dark, html body[data-agy-theme].dark) .bg-sidebar button[data-testid="project-header"]:is(
+  [data-project-icon="remote_control"],
+  [data-location-id]:not([data-location-id="local"])
+):not([data-project-icon="cloud"]):not([data-project-icon="archived"]):not([data-project-icon="custom"]):is(:hover, [data-selected="true"], [data-active="true"], [data-active=""], [aria-current="page"])
+  [data-testid="project-header-icon"] > span::before {
+  background-color: #D8D7D2 !important;
 }
 
 /* 夜间左上角「+ New Conversation」按钮：柔化描边与底色，避免抢占视觉焦点 */

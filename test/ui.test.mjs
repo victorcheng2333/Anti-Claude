@@ -1883,3 +1883,58 @@ test('quick Recents popover: mounts Projects header clock trigger, filters by ti
   assert.match(css, /button\[aria-label="Display Options" i\][\s\S]*?display:\s*none !important/);
   h.close();
 });
+
+test('sidebar project headers hide machine suffix, replace remote icon with globe, and keep muted spans uncolored', () => {
+  const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  assert.match(
+    css,
+    /button\[data-testid="project-header"\]\s+\[data-testid="project-header-machine"\][\s\S]*?display:\s*none !important/
+  );
+  assert.match(
+    css,
+    /button\[data-testid="project-header"\]\s+\[data-testid="project-header-name"\][\s\S]*?max-width:\s*none !important/
+  );
+  assert.match(
+    css,
+    /\[data-project-icon="remote_control"\][\s\S]*?\[data-testid="project-header-icon"\]\s*>\s*span::before[\s\S]*?mask:\s*url\("data:image\/svg\+xml/
+  );
+  assert.match(
+    css,
+    /button\[data-testid="project-header"\],\s*button\[data-project-card="true"\]\)\s*span\.truncate:not\(\.text-muted-foreground\)/
+  );
+});
+
+test('sidebar remote project headers sync machine tooltip and clean up on dispose', { skip }, () => {
+  const h = mount(
+    `
+    <div class="bg-sidebar">
+      <div data-testid="conversation-list-sidebar">
+        <button type="button" data-testid="project-header" data-project-label="Anti-Claude" data-project-icon="folder" data-location-id="local">
+          <span data-testid="project-header-name">Anti-Claude</span>
+          <span data-testid="project-header-machine"> · This computer</span>
+        </button>
+        <button type="button" data-testid="project-header" data-project-label="api-server" data-project-icon="remote_control" data-location-id="remote-1">
+          <span data-testid="project-header-name">api-server</span>
+          <span data-testid="project-header-machine"> · mac-mini</span>
+        </button>
+        <button type="button" data-testid="project-header" data-project-label="m5-mac" data-project-icon="remote_control">
+          <span data-testid="project-header-name">m5-mac</span>
+          <span data-testid="project-header-offline"> · Offline</span>
+        </button>
+      </div>
+    </div>
+    `,
+    { modules: { claudeUxFolderStatus: false, claudeUxRecentsPopover: false } }
+  );
+
+  const [localBtn, remoteOnlineBtn, remoteOfflineBtn] = h.doc.querySelectorAll('button[data-testid="project-header"]');
+  assert.equal(localBtn.getAttribute('title'), null, 'local project header must not receive remote tooltip');
+  assert.equal(remoteOnlineBtn.getAttribute('title'), 'api-server · mac-mini', 'remote online header keeps machine name in tooltip');
+  assert.equal(remoteOnlineBtn.getAttribute('data-ag-remote-title'), '1');
+  assert.equal(remoteOfflineBtn.getAttribute('title'), null, 'offline placeholder without machine suffix needs no extra tooltip');
+
+  h.cleanups.forEach((fn) => fn());
+  assert.equal(remoteOnlineBtn.getAttribute('title'), null, 'dispose restores remote tooltip cleanly');
+  assert.equal(remoteOnlineBtn.getAttribute('data-ag-remote-title'), null);
+  h.close();
+});

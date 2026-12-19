@@ -8402,11 +8402,44 @@
     });
   }
 
+  function syncRemoteProjectHeaderTooltips(root) {
+    const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+    const headers = scope.querySelectorAll('button[data-testid="project-header"]');
+    for (const btn of headers) {
+      const locId = btn.getAttribute('data-location-id');
+      const iconKind = btn.getAttribute('data-project-icon');
+      const isRemote = Boolean((locId && locId !== 'local') || iconKind === 'remote_control');
+      const machEl = btn.querySelector('[data-testid="project-header-machine"]');
+      const rawMach = machEl ? (machEl.textContent || '').replace(/^\s*·\s*/, '').trim() : '';
+      if (isRemote && rawMach) {
+        const label =
+          btn.getAttribute('data-project-label') ||
+          (btn.querySelector('[data-testid="project-header-name"]')?.textContent || '').trim();
+        const tip = label ? `${label} · ${rawMach}` : rawMach;
+        if (!btn.hasAttribute('title') || btn.getAttribute('data-ag-remote-title') === '1') {
+          if (btn.getAttribute('title') !== tip) btn.setAttribute('title', tip);
+          btn.setAttribute('data-ag-remote-title', '1');
+        }
+      } else if (btn.getAttribute('data-ag-remote-title') === '1') {
+        btn.removeAttribute('title');
+        btn.removeAttribute('data-ag-remote-title');
+      }
+    }
+  }
+
+  function clearRemoteProjectHeaderTooltips() {
+    document.querySelectorAll('button[data-testid="project-header"][data-ag-remote-title="1"]').forEach((btn) => {
+      btn.removeAttribute('title');
+      btn.removeAttribute('data-ag-remote-title');
+    });
+  }
+
   function syncSidebarEnhancements() {
     if (disposed) return;
     restoreLegacySidebarCjkNodes();
     const unifiedRecentsOn = Boolean(FEAT.hideSidebarProjects);
     const sidebarEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    syncRemoteProjectHeaderTooltips(sidebarEl || document);
     syncRecentsPopoverTriggers(sidebarEl);
     if (!FEAT.folderStatus && !FEAT.recentSection && !unifiedRecentsOn && !FEAT.zhTitleFix && !FEAT.recentsPopover) {
       if (sidebarStoreUnsub) {
@@ -17474,6 +17507,7 @@
     }
     closeInlineEdit(false);
     clearAllFolderBadges();
+    clearRemoteProjectHeaderTooltips();
     teardownRecentsPopover();
     removeRecentSection();
     clearSidebarHideNativeProjects();
