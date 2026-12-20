@@ -294,6 +294,7 @@
     inlineUndo: effectiveModBool('claudeUxInlineUndo', true),
     folderStatus: effectiveModBool('claudeUxFolderStatus', true),
     recentsPopover: effectiveModBool('claudeUxRecentsPopover', true),
+    machineSwitcher: effectiveModBool('claudeUxMachineSwitcher', true),
     recentSection: effectiveModBool('claudeUxRecentSection', false),
     projects: effectiveModBool('claudeUxProjects', false),
     hideSidebarProjects: effectiveModBool('claudeUxHideSidebarProjects', false),
@@ -8434,6 +8435,515 @@
     });
   }
 
+  /* ==========================================================================
+   * Sidebar Machine Switcher (Cindy-style scope dropdown bridging native env: filter)
+   * ========================================================================== */
+  const MACHINE_SCOPE_STORAGE_KEY = 'ag_machine_scope_v1';
+  const MACHINE_CHEVRON_SVG =
+    '<svg class="ag-machine-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  const MACHINE_CHECK_SVG =
+    '<svg class="ag-machine-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  let machinePopoverOpen = false;
+  let machinePopoverAnchorEl = null;
+  let machinePopoverDocBound = false;
+  let machineLocationsProviderRef = null;
+  let machineLocationsUnsub = null;
+  let machineScopeAutoApplied = false;
+  let machineSwitcherItemsCache = [];
+  let machineSwitcherActiveScope = 'all';
+
+  function formatMachineShortLabel(rawLabel) {
+    const text = String(rawLabel || '').trim();
+    if (!text) return '';
+    const stripped = text.replace(/-local-[a-z0-9]+-[a-z0-9]+$/i, '').trim();
+    return stripped || text;
+  }
+
+  function readSavedMachineScope() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem(MACHINE_SCOPE_STORAGE_KEY);
+      if (!raw) return 'local';
+      const val = String(raw).trim();
+      if (val === 'local' || val === 'all' || val.startsWith('rc~') || val === 'cloud') return val;
+    } catch {}
+    return 'local';
+  }
+
+  function writeSavedMachineScope(scope) {
+    try {
+      if (window.localStorage) window.localStorage.setItem(MACHINE_SCOPE_STORAGE_KEY, String(scope));
+    } catch {}
+  }
+
+  function readActiveScopeFromFilterBy(filterBy) {
+    if (!Array.isArray(filterBy)) return 'all';
+    const envs = filterBy.filter((x) => typeof x === 'string' && x.startsWith('env:'));
+    if (envs.length === 1) return envs[0].slice(4) || 'all';
+    return 'all';
+  }
+
+  function getMachineReactFiber(el) {
+    if (!el || typeof el !== 'object') return null;
+    try {
+      const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+      return fk ? el[fk] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function findSidebarMachineBridge(sidebarEl) {
+    if (window.__agTestMachineBridge && typeof window.__agTestMachineBridge === 'object') {
+      return window.__agTestMachineBridge;
+    }
+    const sb = sidebarEl || document.querySelector('[data-testid="conversation-list-sidebar"]');
+    const custBtn = document.querySelector('[data-testid="customize-sidebar-button"]');
+    const seedNodes = [
+      custBtn,
+      sb && sb.querySelector('button[data-testid="project-header"]'),
+      sb
+    ].filter(Boolean);
+
+    let locationsProvider = null;
+    for (const seed of seedNodes) {
+      let cur = getMachineReactFiber(seed);
+      for (let depth = 0; cur && depth < 420; depth++, cur = cur.return) {
+        const val = cur.memoizedProps && cur.memoizedProps.value;
+        if (val && typeof val.get === 'function') {
+          try {
+            const loc = val.get('conversationLocations');
+            if (loc && loc.locationsProvider && typeof loc.locationsProvider.getState === 'function') {
+              locationsProvider = loc.locationsProvider;
+              break;
+            }
+          } catch {}
+        }
+      }
+      if (locationsProvider) break;
+    }
+
+    let filterProps = null;
+    const filterSeeds = [custBtn, sb && sb.querySelector('[data-testid="section-header"]'), sb].filter(Boolean);
+    for (const seed of filterSeeds) {
+      let cur = getMachineReactFiber(seed);
+      for (let up = 0; cur && up <= 28 && !filterProps; up++, cur = cur.return) {
+        const queue = [[cur, 0]];
+        while (queue.length && !filterProps) {
+          const pair = queue.shift();
+          const node = pair[0];
+          const down = pair[1];
+          const p = node && node.memoizedProps;
+          if (p && typeof p.toggleFilter === 'function' && Array.isArray(p.filterBy)) {
+            filterProps = p;
+            break;
+          }
+          if (down < 4) {
+            let ch = node && node.child;
+            while (ch) {
+              queue.push([ch, down + 1]);
+              ch = ch.sibling;
+            }
+          }
+        }
+      }
+      if (filterProps) break;
+    }
+
+    if (!locationsProvider || !filterProps) return null;
+    return {
+      locationsProvider,
+      getLocations: () => {
+        try {
+          const list = locationsProvider.getState();
+          return Array.isArray(list) ? list : [];
+        } catch {
+          return [];
+        }
+      },
+      getFilterBy: () => (Array.isArray(filterProps.filterBy) ? filterProps.filterBy : []),
+      toggleFilter: (id) => filterProps.toggleFilter(id)
+    };
+  }
+
+  function applyMachineScopeToNative(bridge, targetScope) {
+    if (!bridge || typeof bridge.toggleFilter !== 'function') return false;
+    const current = typeof bridge.getFilterBy === 'function' ? bridge.getFilterBy() : [];
+    const envs = Array.isArray(current) ? current.filter((x) => typeof x === 'string' && x.startsWith('env:')) : [];
+    if (targetScope === 'all') {
+      if (!envs.length) return false;
+      for (const envId of envs) bridge.toggleFilter(envId);
+      return true;
+    }
+    const want = `env:${targetScope}`;
+    if (envs.length === 1 && envs[0] === want) return false;
+    for (const envId of envs) {
+      if (envId !== want) bridge.toggleFilter(envId);
+    }
+    if (!envs.includes(want)) bridge.toggleFilter(want);
+    return true;
+  }
+
+  function setHtmlMachineScopeAttr(scope) {
+    const root = document.documentElement;
+    if (!root) return;
+    if (!scope) {
+      root.removeAttribute('data-ag-machine-scope');
+      return;
+    }
+    const attrVal = scope === 'all' ? 'all' : scope === 'local' ? 'local' : 'remote';
+    if (root.getAttribute('data-ag-machine-scope') !== attrVal) {
+      root.setAttribute('data-ag-machine-scope', attrVal);
+    }
+  }
+
+  function updateMachineTriggerExpandedState() {
+    document.querySelectorAll('.ag-machine-hdr-btn').forEach((btn) => {
+      btn.setAttribute('aria-expanded', machinePopoverOpen && machinePopoverAnchorEl === btn ? 'true' : 'false');
+    });
+  }
+
+  function closeMachinePopover(restoreFocus = false) {
+    const prevAnchor = machinePopoverAnchorEl;
+    machinePopoverOpen = false;
+    machinePopoverAnchorEl = null;
+    const pop = document.getElementById('ag-machine-popover');
+    if (pop) {
+      pop.setAttribute('data-open', 'false');
+      pop.setAttribute('aria-hidden', 'true');
+    }
+    if (machinePopoverDocBound) {
+      document.removeEventListener('mousedown', onMachinePopoverDocMouseDown, true);
+      document.removeEventListener('keydown', onMachinePopoverDocKeyDown, true);
+      window.removeEventListener('resize', positionMachinePopover);
+      machinePopoverDocBound = false;
+    }
+    updateMachineTriggerExpandedState();
+    if (restoreFocus && prevAnchor && prevAnchor.isConnected && typeof prevAnchor.focus === 'function') {
+      try {
+        prevAnchor.focus();
+      } catch {}
+    }
+  }
+
+  function positionMachinePopover() {
+    const pop = document.getElementById('ag-machine-popover');
+    if (!pop || !machinePopoverOpen) return;
+    const anchor = machinePopoverAnchorEl && machinePopoverAnchorEl.isConnected ? machinePopoverAnchorEl : null;
+    if (!anchor) {
+      closeMachinePopover(false);
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    const sidebarEl = anchor.closest('.bg-sidebar, [data-testid="conversation-list-sidebar"]');
+    const sbRect = sidebarEl ? sidebarEl.getBoundingClientRect() : null;
+    const popW = Math.min(196, Math.max(168, window.innerWidth - 24));
+    const rightBound = sbRect ? Math.min(window.innerWidth - 12, Math.round(sbRect.right) - 8) : window.innerWidth - 12;
+    let left = Math.round(rect.left);
+    if (left + popW > rightBound) left = Math.max(12, rightBound - popW);
+    if (left < 12) left = 12;
+    const top = Math.round(rect.bottom + 6);
+    pop.style.width = `${popW}px`;
+    pop.style.left = `${left}px`;
+    pop.style.top = `${Math.max(12, Math.min(top, window.innerHeight - 120))}px`;
+  }
+
+  function onMachinePopoverDocMouseDown(ev) {
+    if (!machinePopoverOpen) return;
+    const t = ev.target;
+    if (t && t.closest && t.closest('#ag-machine-popover, .ag-machine-hdr-btn')) return;
+    closeMachinePopover(false);
+  }
+
+  function onMachinePopoverDocKeyDown(ev) {
+    if (!machinePopoverOpen) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeMachinePopover(true);
+    }
+  }
+
+  function ensureMachinePopover() {
+    let pop = document.getElementById('ag-machine-popover');
+    if (pop) return pop;
+    pop = document.createElement('div');
+    pop.id = 'ag-machine-popover';
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('aria-label', L('切换机器', 'Switch Machine'));
+    pop.setAttribute('data-open', 'false');
+    pop.setAttribute('aria-hidden', 'true');
+    pop.setAttribute('data-ag-i18n-ignore', '1');
+    pop.addEventListener('click', (ev) => {
+      const item = ev.target && ev.target.closest ? ev.target.closest('.ag-machine-opt[data-scope]') : null;
+      if (!item) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const targetScope = item.getAttribute('data-scope') || 'local';
+      writeSavedMachineScope(targetScope);
+      const bridge = findSidebarMachineBridge();
+      if (bridge) {
+        applyMachineScopeToNative(bridge, targetScope);
+      }
+      machineSwitcherActiveScope = targetScope;
+      setHtmlMachineScopeAttr(targetScope);
+      closeMachinePopover(true);
+      syncMachineSwitcher();
+      scheduleSidebarSync();
+      later(() => {
+        if (!disposed) syncMachineSwitcher();
+      }, 80);
+    });
+    document.body.appendChild(pop);
+    return pop;
+  }
+
+  function renderMachinePopoverContent() {
+    const pop = ensureMachinePopover();
+    const frag = document.createDocumentFragment();
+    const active = machineSwitcherActiveScope;
+
+    const addOption = ({ scope, label, fullTitle, statusKind, offline }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ag-machine-opt' + (active === scope ? ' is-selected' : '') + (offline ? ' is-offline' : '');
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', active === scope ? 'true' : 'false');
+      btn.setAttribute('data-scope', scope);
+      if (fullTitle && fullTitle !== label) btn.setAttribute('title', fullTitle);
+
+      const left = document.createElement('span');
+      left.className = 'ag-machine-opt-main';
+      if (statusKind) {
+        const dot = document.createElement('span');
+        dot.className = `ag-machine-dot is-${statusKind}`;
+        dot.setAttribute('aria-hidden', 'true');
+        left.appendChild(dot);
+      }
+      const txt = document.createElement('span');
+      txt.className = 'ag-machine-opt-label';
+      txt.textContent = label;
+      left.appendChild(txt);
+      btn.appendChild(left);
+
+      const right = document.createElement('span');
+      right.className = 'ag-machine-opt-right';
+      if (offline) {
+        const badge = document.createElement('span');
+        badge.className = 'ag-machine-offline-tag';
+        badge.textContent = L('离线', 'Offline');
+        right.appendChild(badge);
+      }
+      if (active === scope) {
+        const chk = document.createElement('span');
+        chk.className = 'ag-machine-check-wrap';
+        chk.innerHTML = MACHINE_CHECK_SVG;
+        right.appendChild(chk);
+      }
+      btn.appendChild(right);
+      frag.appendChild(btn);
+    };
+
+    for (const item of machineSwitcherItemsCache) {
+      addOption(item);
+    }
+
+    const sep = document.createElement('div');
+    sep.className = 'ag-machine-sep';
+    sep.setAttribute('role', 'separator');
+    frag.appendChild(sep);
+
+    addOption({
+      scope: 'all',
+      label: L('全部设备', 'All machines'),
+      fullTitle: L('显示本机及所有远程设备项目', 'Show projects from all machines'),
+      statusKind: null,
+      offline: false
+    });
+
+    pop.replaceChildren(frag);
+  }
+
+  function openMachinePopover(anchorEl) {
+    if (disposed || !FEAT.machineSwitcher) return;
+    if (recentsPopoverOpen) closeRecentsPopover(false);
+    const pop = ensureMachinePopover();
+    machinePopoverOpen = true;
+    machinePopoverAnchorEl = anchorEl;
+    renderMachinePopoverContent();
+    pop.setAttribute('data-open', 'true');
+    pop.setAttribute('aria-hidden', 'false');
+    positionMachinePopover();
+    updateMachineTriggerExpandedState();
+    if (!machinePopoverDocBound) {
+      document.addEventListener('mousedown', onMachinePopoverDocMouseDown, true);
+      document.addEventListener('keydown', onMachinePopoverDocKeyDown, true);
+      window.addEventListener('resize', positionMachinePopover);
+      machinePopoverDocBound = true;
+    }
+  }
+
+  function toggleMachinePopover(anchorEl) {
+    if (machinePopoverOpen && machinePopoverAnchorEl === anchorEl) {
+      closeMachinePopover(true);
+    } else {
+      openMachinePopover(anchorEl);
+    }
+  }
+
+  function teardownMachineSwitcher() {
+    closeMachinePopover(false);
+    if (machineLocationsUnsub) {
+      try {
+        if (typeof machineLocationsUnsub === 'function') machineLocationsUnsub();
+        else if (typeof machineLocationsUnsub.dispose === 'function') machineLocationsUnsub.dispose();
+      } catch {}
+      machineLocationsUnsub = null;
+      machineLocationsProviderRef = null;
+    }
+    machineScopeAutoApplied = false;
+    machineSwitcherItemsCache = [];
+    document.querySelectorAll('.ag-machine-hdr-btn').forEach((el) => el.remove());
+    const pop = document.getElementById('ag-machine-popover');
+    if (pop) pop.remove();
+    setHtmlMachineScopeAttr(null);
+  }
+
+  function syncMachineSwitcher(sidebarEl) {
+    if (disposed || !FEAT.machineSwitcher || FEAT.hideSidebarProjects) {
+      teardownMachineSwitcher();
+      return;
+    }
+    const sb = sidebarEl || document.querySelector('[data-testid="conversation-list-sidebar"]');
+    if (!sb) return;
+    const bridge = findSidebarMachineBridge(sb);
+    if (!bridge) {
+      document.querySelectorAll('.ag-machine-hdr-btn').forEach((el) => el.remove());
+      closeMachinePopover(false);
+      setHtmlMachineScopeAttr(null);
+      return;
+    }
+
+    if (machineLocationsProviderRef !== bridge.locationsProvider) {
+      if (machineLocationsUnsub) {
+        try {
+          if (typeof machineLocationsUnsub === 'function') machineLocationsUnsub();
+          else if (typeof machineLocationsUnsub.dispose === 'function') machineLocationsUnsub.dispose();
+        } catch {}
+        machineLocationsUnsub = null;
+      }
+      machineLocationsProviderRef = bridge.locationsProvider;
+      if (bridge.locationsProvider && typeof bridge.locationsProvider.onDidChange === 'function') {
+        try {
+          machineLocationsUnsub = bridge.locationsProvider.onDidChange(() => {
+            scheduleSidebarSync();
+          });
+        } catch {}
+      }
+    }
+
+    const rawLocations = bridge.getLocations();
+    const machineLocations = rawLocations.filter((x) => x && x.kind === 'machine' && x.id);
+    const hasRemoteMachine = machineLocations.some((x) => x.id !== 'local');
+
+    if (!hasRemoteMachine) {
+      document.querySelectorAll('.ag-machine-hdr-btn').forEach((el) => el.remove());
+      closeMachinePopover(false);
+      setHtmlMachineScopeAttr(null);
+      machineSwitcherItemsCache = [];
+      return;
+    }
+
+    const items = [];
+    const localLoc = machineLocations.find((x) => x.id === 'local');
+    items.push({
+      scope: 'local',
+      label: L('本机', 'Local'),
+      fullTitle: (localLoc && localLoc.label) || L('本机', 'This computer'),
+      statusKind: 'online',
+      offline: false
+    });
+    for (const loc of machineLocations) {
+      if (loc.id === 'local') continue;
+      const offline = loc.availability === 'offline';
+      const shortLabel = formatMachineShortLabel(loc.label || loc.id);
+      items.push({
+        scope: loc.id,
+        label: shortLabel,
+        fullTitle: loc.readOnlyReason || loc.label || loc.id,
+        statusKind: offline ? 'offline' : 'online',
+        offline
+      });
+    }
+    machineSwitcherItemsCache = items;
+
+    let activeScope = readActiveScopeFromFilterBy(bridge.getFilterBy());
+    if (!machineScopeAutoApplied) {
+      machineScopeAutoApplied = true;
+      const saved = readSavedMachineScope();
+      const validSaved = saved === 'all' || items.some((it) => it.scope === saved) ? saved : 'local';
+      if (activeScope === 'all' && validSaved !== 'all') {
+        applyMachineScopeToNative(bridge, validSaved);
+        activeScope = validSaved;
+      }
+    }
+    machineSwitcherActiveScope = activeScope;
+    setHtmlMachineScopeAttr(activeScope);
+
+    const activeItem = items.find((it) => it.scope === activeScope);
+    const pillLabel = activeScope === 'all' ? L('全部', 'All') : activeItem ? activeItem.label : L('本机', 'Local');
+    const pillTip =
+      activeScope === 'all'
+        ? L('当前显示全部设备项目，点击切换机器', 'Showing all machines. Click to switch')
+        : activeItem
+          ? `${L('当前机器', 'Machine')}: ${activeItem.fullTitle}`
+          : L('切换机器', 'Switch machine');
+    const pillOffline = Boolean(activeItem && activeItem.offline);
+
+    const keptBtns = new Set();
+    const sectionHeaders = sb.querySelectorAll('[data-testid="section-header"]');
+    for (const secHdr of sectionHeaders) {
+      if (!isProjectsSectionHeader(secHdr)) continue;
+      const bar = secHdr.querySelector('.group\\/section-header') || secHdr.firstElementChild;
+      if (!bar) continue;
+      let btn = bar.querySelector('.ag-machine-hdr-btn');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ag-machine-hdr-btn';
+        btn.setAttribute('data-ag-machine-hdr-btn', '1');
+        btn.setAttribute('data-ag-i18n-ignore', '1');
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.innerHTML =
+          '<span class="ag-machine-hdr-dot" aria-hidden="true"></span><span class="ag-machine-hdr-label"></span>' +
+          MACHINE_CHEVRON_SVG;
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          toggleMachinePopover(btn);
+        });
+      }
+      const labelEl = btn.querySelector('.ag-machine-hdr-label');
+      if (labelEl && labelEl.textContent !== pillLabel) labelEl.textContent = pillLabel;
+      btn.setAttribute('data-scope', activeScope);
+      btn.classList.toggle('is-offline', pillOffline);
+      btn.classList.toggle('is-all', activeScope === 'all');
+      if (btn.getAttribute('title') !== pillTip) {
+        btn.setAttribute('title', pillTip);
+        btn.setAttribute('aria-label', pillTip);
+      }
+      if (btn.parentElement !== bar) {
+        bar.appendChild(btn);
+      }
+      keptBtns.add(btn);
+    }
+    document.querySelectorAll('.ag-machine-hdr-btn').forEach((el) => {
+      if (!keptBtns.has(el)) el.remove();
+    });
+    updateMachineTriggerExpandedState();
+    if (machinePopoverOpen) renderMachinePopoverContent();
+  }
+
   function syncSidebarEnhancements() {
     if (disposed) return;
     restoreLegacySidebarCjkNodes();
@@ -8441,6 +8951,7 @@
     const sidebarEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     syncRemoteProjectHeaderTooltips(sidebarEl || document);
     syncRecentsPopoverTriggers(sidebarEl);
+    syncMachineSwitcher(sidebarEl);
     if (!FEAT.folderStatus && !FEAT.recentSection && !unifiedRecentsOn && !FEAT.zhTitleFix && !FEAT.recentsPopover) {
       if (sidebarStoreUnsub) {
         sidebarStoreUnsub();
@@ -8473,6 +8984,7 @@
     const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
     syncFolderStatusBadges(bindings, state, activeId, hasFocus);
     syncRecentsPopoverTriggers(bindings.sidebar);
+    syncMachineSwitcher(bindings.sidebar);
     syncRecentSection(bindings, state, activeId, hasFocus);
     scheduleZhTitleAutoFix();
   }
@@ -8500,7 +9012,7 @@
     const headerHost = t.closest('[data-ag-folder-has-badge]');
     if (headerHost) {
       /* Do not open preview while hovering native action buttons (+ / ...) or Recents popover trigger */
-      if (t.closest('[data-testid="project-header-actions"], [data-testid="sidebar-add-project-button"], button[aria-label="Display Options"], .ag-recents-hdr-btn')) {
+      if (t.closest('[data-testid="project-header-actions"], [data-testid="sidebar-add-project-button"], button[aria-label="Display Options"], .ag-recents-hdr-btn, .ag-machine-hdr-btn')) {
         scheduleHideFolderStatusPopover(140);
         return;
       }
@@ -17508,6 +18020,7 @@
     closeInlineEdit(false);
     clearAllFolderBadges();
     clearRemoteProjectHeaderTooltips();
+    teardownMachineSwitcher();
     teardownRecentsPopover();
     removeRecentSection();
     clearSidebarHideNativeProjects();

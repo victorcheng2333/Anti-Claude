@@ -24,7 +24,7 @@ const SRC = fs
     'window.__t = { scheduleSync, syncStepStream, dispose, parseAndSlimMetricsPayload, cacheTierForRate, detectCompactStatus, triggerConversationCompact }; })();'
   );
 
-function mount(html, { modules = {}, dict = null } = {}) {
+function mount(html, { modules = {}, dict = null, beforeEval = null } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${html}</body>`, {
     runScripts: 'outside-only',
     url: 'http://127.0.0.1/c/abcd-1234',
@@ -41,6 +41,7 @@ function mount(html, { modules = {}, dict = null } = {}) {
   window.cancelAnimationFrame = (id) => queue.delete(id);
   const cleanups = [];
   window.ctx = { modules, dict: dict || undefined, onCleanup: (fn) => cleanups.push(fn) };
+  if (typeof beforeEval === 'function') beforeEval(window);
   window.eval(SRC);
   const flushFrames = () => {
     for (let i = 0; i < 10 && queue.size; i++) {
@@ -1884,11 +1885,15 @@ test('quick Recents popover: mounts Projects header clock trigger, filters by ti
   h.close();
 });
 
-test('sidebar project headers hide machine suffix, replace remote icon with globe, and keep muted spans uncolored', () => {
+test('sidebar project headers hide local/single-machine suffix, keep remote suffix in all view, and replace remote icon with globe', () => {
   const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
   assert.match(
     css,
-    /button\[data-testid="project-header"\]\s+\[data-testid="project-header-machine"\][\s\S]*?display:\s*none !important/
+    /button\[data-testid="project-header"\]\[data-location-id="local"\]\s+\[data-testid="project-header-machine"\][\s\S]*?display:\s*none !important/
+  );
+  assert.match(
+    css,
+    /html\[data-ag-machine-scope="local"\]\s+body\s+\.bg-sidebar\s+button\[data-testid="project-header"\]\s+\[data-testid="project-header-machine"\]/
   );
   assert.match(
     css,
@@ -1902,6 +1907,117 @@ test('sidebar project headers hide machine suffix, replace remote icon with glob
     css,
     /button\[data-testid="project-header"\],\s*button\[data-project-card="true"\]\)\s*span\.truncate:not\(\.text-muted-foreground\)/
   );
+});
+
+test('sidebar machine switcher stays hidden on single machine and switches local/remote/all via native filter bridge', { skip }, () => {
+  const sidebarHtml = `
+    <div class="bg-sidebar">
+      <div data-testid="conversation-list-sidebar">
+        <div data-testid="section-header" data-section-id="main-section-header" data-title="Projects">
+          <div class="group/section-header">
+            <div><button type="button">Projects</button></div>
+            <div><button type="button" data-testid="customize-sidebar-button"></button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  /* 1. Single machine (only local + cloud) => no trigger rendered */
+  const single = mount(sidebarHtml, {
+    modules: { claudeUxFolderStatus: false, claudeUxRecentsPopover: true, claudeUxMachineSwitcher: true },
+    beforeEval: (win) => {
+      win.__agTestMachineBridge = {
+        locationsProvider: { onDidChange: () => ({ dispose() {} }) },
+        getLocations: () => [
+          { id: 'local', kind: 'machine', label: 'This computer' },
+          { id: 'cloud', kind: 'cloud', label: 'Remote' }
+        ],
+        getFilterBy: () => ['scheduled'],
+        toggleFilter: () => {}
+      };
+    }
+  });
+  assert.equal(single.doc.querySelector('.ag-machine-hdr-btn'), null, 'single machine should not show switcher');
+  assert.equal(single.doc.documentElement.getAttribute('data-ag-machine-scope'), null);
+  single.cleanups.forEach((fn) => fn());
+  single.close();
+
+  /* 2. Multi-machine => auto defaults to local, supports switching remote/all, persists scope, cleans up on dispose */
+  let filterBy = ['scheduled', 'plugins'];
+  let disposedSub = false;
+  const multi = mount(sidebarHtml, {
+    modules: { i18n: true, claudeUxFolderStatus: false, claudeUxRecentsPopover: true, claudeUxMachineSwitcher: true },
+    beforeEval: (win) => {
+      win.__agTestMachineBridge = {
+        locationsProvider: {
+          onDidChange: () => ({
+            dispose() {
+              disposedSub = true;
+            }
+          })
+        },
+        getLocations: () => [
+          { id: 'local', kind: 'machine', label: 'This computer' },
+          {
+            id: 'rc~m1max-1',
+            kind: 'machine',
+            label: 'm1max-mac-2-local-astral-flux',
+            availability: 'offline',
+            readOnlyReason: 'm1max-mac-2-local-astral-flux is offline.'
+          }
+        ],
+        getFilterBy: () => filterBy,
+        toggleFilter: (id) => {
+          if (filterBy.includes(id)) filterBy = filterBy.filter((x) => x !== id);
+          else filterBy = [...filterBy, id];
+        }
+      };
+    }
+  });
+
+  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:local'], 'multi-machine defaults to env:local while preserving other filters');
+  assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'local');
+  const trigger = multi.doc.querySelector('.ag-machine-hdr-btn');
+  assert.ok(trigger, 'multi-machine renders machine switcher button');
+  assert.equal(trigger.querySelector('.ag-machine-hdr-label').textContent, '本机');
+
+  /* Open menu and inspect shortened label + offline badge */
+  trigger.click();
+  const pop = multi.doc.getElementById('ag-machine-popover');
+  assert.ok(pop);
+  assert.equal(pop.getAttribute('data-open'), 'true');
+  const opts = [...pop.querySelectorAll('.ag-machine-opt')];
+  assert.equal(opts.length, 3);
+  assert.equal(opts[1].querySelector('.ag-machine-opt-label').textContent, 'm1max-mac-2');
+  assert.equal(opts[1].querySelector('.ag-machine-offline-tag').textContent, '离线');
+
+  /* Switch to remote machine */
+  opts[1].click();
+  multi.flushFrames();
+  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:rc~m1max-1']);
+  assert.equal(multi.window.localStorage.getItem('ag_machine_scope_v1'), 'rc~m1max-1');
+  assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'remote');
+  assert.equal(trigger.querySelector('.ag-machine-hdr-label').textContent, 'm1max-mac-2');
+  assert.equal(trigger.classList.contains('is-offline'), true);
+
+  /* Switch to all machines */
+  trigger.click();
+  const allOpt = multi.doc.querySelector('#ag-machine-popover .ag-machine-opt[data-scope="all"]');
+  allOpt.click();
+  multi.flushFrames();
+  assert.deepEqual(filterBy, ['scheduled', 'plugins']);
+  assert.equal(multi.window.localStorage.getItem('ag_machine_scope_v1'), 'all');
+  assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'all');
+  assert.equal(trigger.querySelector('.ag-machine-hdr-label').textContent, '全部');
+
+  /* Dispose cleans everything */
+  multi.cleanups.forEach((fn) => fn());
+  assert.equal(disposedSub, true);
+  assert.equal(multi.doc.querySelector('.ag-machine-hdr-btn'), null);
+  assert.equal(multi.doc.getElementById('ag-machine-popover'), null);
+  assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), null);
+  multi.close();
 });
 
 test('sidebar remote project headers sync machine tooltip and clean up on dispose', { skip }, () => {

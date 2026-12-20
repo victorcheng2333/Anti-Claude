@@ -654,9 +654,20 @@ html body .bg-sidebar :is([data-active="true"], [data-active=""]) span.truncate 
   color: #D8D7D2 !important;
 }
 
-/* 2.1.1 侧栏项目头本机/远程精简（参照 Codex：本机不展示「· This computer」与多余标记，远程替换为线框地球 icon） */
-html body .bg-sidebar button[data-testid="project-header"] [data-testid="project-header-machine"] {
+/* 2.1.1 侧栏项目头本机/远程精简（本机始终隐藏「· This computer」；单机过滤态下隐藏重复机名，「全部」视图与降级态下保留远程机器名以便区分；远程图标替换为线框地球） */
+html body .bg-sidebar button[data-testid="project-header"][data-location-id="local"] [data-testid="project-header-machine"],
+html[data-ag-machine-scope="local"] body .bg-sidebar button[data-testid="project-header"] [data-testid="project-header-machine"],
+html[data-ag-machine-scope="remote"] body .bg-sidebar button[data-testid="project-header"] [data-testid="project-header-machine"] {
   display: none !important;
+}
+
+html body .bg-sidebar button[data-testid="project-header"]:not([data-location-id="local"]) [data-testid="project-header-machine"] {
+  max-width: 96px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  flex-shrink: 1 !important;
+  font-size: 12px !important;
 }
 
 html body .bg-sidebar button[data-testid="project-header"] [data-testid="project-header-name"] {
@@ -3193,8 +3204,238 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-folder-status-popover 
   order: 2 !important;
 }
 
-[data-testid="section-header"] .group\/section-header:has(> .ag-recents-hdr-btn) > :not(h2):not(.ag-recents-hdr-btn):not(.ag-claude-section-badges) {
+[data-testid="section-header"] .group\/section-header:has(> .ag-recents-hdr-btn) > :not(h2):not(.ag-recents-hdr-btn):not(.ag-claude-section-badges):not(.ag-machine-hdr-btn) {
   order: 3 !important;
+}
+
+/* 当存在多机切换器时，排布为：[🕒] [Projects] [本机 ▾]     [+ ☰] */
+[data-testid="section-header"] .group\/section-header:has(> .ag-machine-hdr-btn) > .ag-recents-hdr-btn {
+  order: 1 !important;
+  margin-right: 2px !important;
+}
+
+[data-testid="section-header"] .group\/section-header:has(> .ag-machine-hdr-btn) > :first-child {
+  order: 2 !important;
+  flex: 0 0 auto !important;
+  margin-right: 4px !important;
+}
+
+[data-testid="section-header"] .group\/section-header:has(> .ag-machine-hdr-btn) > .ag-machine-hdr-btn {
+  order: 3 !important;
+  margin-right: auto !important;
+}
+
+[data-testid="section-header"] .group\/section-header:has(> .ag-machine-hdr-btn) > .ag-claude-section-badges {
+  order: 4 !important;
+}
+
+[data-testid="section-header"] .group\/section-header:has(> .ag-machine-hdr-btn) > :not(:first-child):not(.ag-recents-hdr-btn):not(.ag-machine-hdr-btn):not(.ag-claude-section-badges) {
+  order: 5 !important;
+}
+
+.ag-machine-hdr-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  height: 20px !important;
+  max-width: 112px !important;
+  padding: 0 6px !important;
+  border-radius: 5px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  flex-shrink: 1 !important;
+  min-width: 0 !important;
+  cursor: pointer !important;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease !important;
+}
+
+.ag-machine-hdr-label {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  min-width: 0 !important;
+}
+
+.ag-machine-hdr-dot {
+  width: 6px !important;
+  height: 6px !important;
+  border-radius: 999px !important;
+  flex-shrink: 0 !important;
+  background-color: #16A34A !important;
+}
+
+.ag-machine-hdr-btn.is-offline .ag-machine-hdr-dot {
+  background-color: #9CA3AF !important;
+}
+
+.ag-machine-hdr-btn.is-all .ag-machine-hdr-dot {
+  display: none !important;
+}
+
+.ag-machine-chevron {
+  flex-shrink: 0 !important;
+  opacity: 0.72 !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-machine-hdr-btn {
+  color: #5C5B57 !important;
+  background-color: rgba(25, 25, 24, 0.045) !important;
+  border-color: rgba(25, 25, 24, 0.08) !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-machine-hdr-btn:hover,
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-machine-hdr-btn[aria-expanded="true"] {
+  background-color: #EBEAE4 !important;
+  border-color: rgba(25, 25, 24, 0.14) !important;
+  color: #191918 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-machine-hdr-btn {
+  color: #A8A7A2 !important;
+  background-color: rgba(255, 255, 255, 0.055) !important;
+  border-color: rgba(255, 255, 255, 0.09) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-machine-hdr-btn:hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-machine-hdr-btn[aria-expanded="true"] {
+  background-color: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #ECECEA !important;
+}
+
+#ag-machine-popover {
+  position: fixed !important;
+  z-index: 7160 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  padding: 5px !important;
+  border-radius: 10px !important;
+  font-family: var(--font-sans) !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transform: translateY(-4px) scale(0.98) !important;
+  transform-origin: top left !important;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease !important;
+}
+
+#ag-machine-popover[data-open="true"] {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transform: translateY(0) scale(1) !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-machine-popover {
+  background-color: #FFFFFF !important;
+  border: 1px solid rgba(25, 25, 24, 0.12) !important;
+  box-shadow: 0 10px 26px rgba(25, 25, 24, 0.12) !important;
+  color: #191918 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-machine-popover {
+  background-color: #252523 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42) !important;
+  color: #ECECEA !important;
+}
+
+.ag-machine-opt {
+  width: 100% !important;
+  border: none !important;
+  background: transparent !important;
+  border-radius: 7px !important;
+  padding: 6px 8px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  font-size: 12.5px !important;
+  line-height: 1.35 !important;
+  color: inherit !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  transition: background-color 100ms ease !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-machine-opt:hover {
+  background-color: #F4F3EE !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) .ag-machine-opt.is-selected {
+  background-color: #EFEFED !important;
+  font-weight: 500 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-machine-opt:hover {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-machine-opt.is-selected {
+  background-color: rgba(255, 255, 255, 0.09) !important;
+  font-weight: 500 !important;
+}
+
+.ag-machine-opt.is-offline .ag-machine-opt-label {
+  opacity: 0.62 !important;
+}
+
+.ag-machine-opt-main {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  min-width: 0 !important;
+  flex: 1 !important;
+}
+
+.ag-machine-opt-label {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+.ag-machine-dot {
+  width: 7px !important;
+  height: 7px !important;
+  border-radius: 999px !important;
+  flex-shrink: 0 !important;
+}
+
+.ag-machine-dot.is-online {
+  background-color: #16A34A !important;
+}
+
+.ag-machine-dot.is-offline {
+  background-color: #9CA3AF !important;
+}
+
+.ag-machine-opt-right {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  flex-shrink: 0 !important;
+}
+
+.ag-machine-offline-tag {
+  font-size: 11px !important;
+  color: #8E8D88 !important;
+}
+
+.ag-machine-check-wrap {
+  display: inline-flex !important;
+  align-items: center !important;
+  color: inherit !important;
+  opacity: 0.85 !important;
+}
+
+.ag-machine-sep {
+  height: 1px !important;
+  margin: 4px 6px !important;
+  background-color: rgba(142, 141, 136, 0.22) !important;
 }
 
 .ag-recents-hdr-btn {
