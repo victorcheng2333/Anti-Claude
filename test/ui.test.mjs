@@ -1909,21 +1909,32 @@ test('sidebar project headers hide local/single-machine suffix, keep remote suff
   );
 });
 
-test('sidebar machine switcher stays hidden on single machine and switches local/remote/all via native filter bridge', { skip }, () => {
+test('sidebar machine strip stays hidden on single machine, switches hosts inline, and aggregates task status dots', { skip }, async () => {
   const sidebarHtml = `
     <div class="bg-sidebar">
       <div data-testid="conversation-list-sidebar">
-        <div data-testid="section-header" data-section-id="main-section-header" data-title="Projects">
-          <div class="group/section-header">
-            <div><button type="button">Projects</button></div>
-            <div><button type="button" data-testid="customize-sidebar-button"></button></div>
+        <div class="w-full relative" style="height: 220px;">
+          <div data-index="0" style="transform: translateY(0px);">
+            <div data-testid="section-header" data-section-id="main-section-header" data-title="Projects">
+              <div class="group/section-header">
+                <div><button type="button">Projects</button></div>
+                <div><button type="button" data-testid="customize-sidebar-button"></button></div>
+              </div>
+            </div>
+          </div>
+          <div data-index="1" style="transform: translateY(28px);" data-sidebar-section-drop-id="rc~dev-1~proj-remote">
+            <div class="relative w-full group/header">
+              <button type="button" data-testid="project-header" data-project-label="remote-app" data-location-id="rc~dev-1" aria-expanded="false">
+                <span data-testid="project-header-name">remote-app</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
     </div>
   `;
 
-  /* 1. Single machine (only local + cloud) => no trigger rendered */
+  /* 1. Single machine (only local + cloud) => no strip rendered */
   const single = mount(sidebarHtml, {
     modules: { claudeUxFolderStatus: false, claudeUxRecentsPopover: true, claudeUxMachineSwitcher: true },
     beforeEval: (win) => {
@@ -1938,17 +1949,69 @@ test('sidebar machine switcher stays hidden on single machine and switches local
       };
     }
   });
-  assert.equal(single.doc.querySelector('.ag-machine-hdr-btn'), null, 'single machine should not show switcher');
+  assert.equal(single.doc.querySelector('.ag-machine-strip'), null, 'single machine should not show strip');
   assert.equal(single.doc.documentElement.getAttribute('data-ag-machine-scope'), null);
   single.cleanups.forEach((fn) => fn());
   single.close();
 
-  /* 2. Multi-machine => auto defaults to local, supports switching remote/all, persists scope, cleans up on dispose */
+  /* 2. Multi-machine => inline chips (no All tab), task-driven corner dots (idle=none, pending>running>unread), +N overflow & collapsed remote folder badge */
   let filterBy = ['scheduled', 'plugins'];
   let disposedSub = false;
+  const listeners = new Set();
+  const state = {
+    trajectorySummaries: {
+      summaries: {
+        'local-idle': {
+          summary: 'Idle local chat',
+          status: 1,
+          notFullyIdle: false,
+          lastModifiedTime: { seconds: 100 },
+          annotations: { lastUserViewTime: { seconds: 200 } },
+          trajectoryMetadata: { projectId: 'proj-local' }
+        },
+        'rc~dev-1~conv-unread': {
+          summary: 'Remote unread task',
+          status: 1,
+          notFullyIdle: false,
+          lastModifiedTime: { seconds: 500 },
+          annotations: { lastUserViewTime: { seconds: 100 } },
+          trajectoryMetadata: { projectId: 'proj-remote' }
+        },
+        'rc~studio-3~conv-pending': {
+          summary: 'Overflow pending task',
+          status: 2,
+          waitingSteps: [{ metadata: { toolCall: { name: 'ask_permission', argumentsJson: '{}' } } }],
+          trajectoryMetadata: { projectId: 'rc~studio-3~proj-s' }
+        }
+      },
+      indexes: {
+        sidebar: {
+          'local-idle': true,
+          'rc~dev-1~conv-unread': true,
+          'rc~studio-3~conv-pending': true
+        },
+        pinned: {}
+      }
+    },
+    conversation: { localLastViewedTimes: {} },
+    sidebarProjects: { projects: [] }
+  };
+  const fakeStore = {
+    getState: () => state,
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    }
+  };
   const multi = mount(sidebarHtml, {
-    modules: { i18n: true, claudeUxFolderStatus: false, claudeUxRecentsPopover: true, claudeUxMachineSwitcher: true },
+    modules: { i18n: true, claudeUxFolderStatus: true, claudeUxRecentsPopover: true, claudeUxMachineSwitcher: true },
     beforeEval: (win) => {
+      const sb = win.document.querySelector('[data-testid="conversation-list-sidebar"]');
+      const vlist = sb.firstElementChild;
+      vlist.__reactFiber$test = {
+        memoizedProps: { sidebarStore: fakeStore },
+        return: null
+      };
       win.__agTestMachineBridge = {
         locationsProvider: {
           onDidChange: () => ({
@@ -1959,13 +2022,15 @@ test('sidebar machine switcher stays hidden on single machine and switches local
         },
         getLocations: () => [
           { id: 'local', kind: 'machine', label: 'This computer' },
+          { id: 'rc~dev-1', kind: 'machine', label: 'dev-mac-2-local-alpha-beta', availability: 'online' },
           {
-            id: 'rc~m1max-1',
+            id: 'rc~mini-2',
             kind: 'machine',
-            label: 'm1max-mac-2-local-astral-flux',
+            label: 'mac-mini-offline',
             availability: 'offline',
-            readOnlyReason: 'm1max-mac-2-local-astral-flux is offline.'
-          }
+            readOnlyReason: 'mac-mini-offline is offline.'
+          },
+          { id: 'rc~studio-3', kind: 'machine', label: 'mac-studio-3', availability: 'online' }
         ],
         getFilterBy: () => filterBy,
         toggleFilter: (id) => {
@@ -1976,45 +2041,83 @@ test('sidebar machine switcher stays hidden on single machine and switches local
     }
   });
 
-  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:local'], 'multi-machine defaults to env:local while preserving other filters');
+  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:local']);
   assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'local');
-  const trigger = multi.doc.querySelector('.ag-machine-hdr-btn');
-  assert.ok(trigger, 'multi-machine renders machine switcher button');
-  assert.equal(trigger.querySelector('.ag-machine-hdr-label').textContent, '本机');
+  const strip = multi.doc.querySelector('.ag-machine-strip');
+  assert.ok(strip, 'multi-machine renders inline machine strip');
+  assert.equal(strip.querySelector('[data-scope="all"]'), null, 'no redundant All tab in inline host strip');
 
-  /* Open menu and inspect shortened label + offline badge */
-  trigger.click();
+  const chips = [...strip.querySelectorAll('.ag-machine-chip')];
+  assert.deepEqual(
+    chips.map((c) => c.textContent.trim()),
+    ['本机', 'dev-mac-2', 'mac-mini-offline', '+1']
+  );
+  assert.equal(chips[0].classList.contains('is-active'), true);
+  assert.equal(chips[0].querySelector('.ag-machine-corner-dot'), null, 'idle host renders no noisy corner dot');
+  assert.equal(
+    chips[1].querySelector('.ag-machine-corner-dot')?.getAttribute('data-kind'),
+    'unread',
+    'host with unread task renders unread corner dot'
+  );
+  assert.equal(chips[2].classList.contains('is-offline'), true);
+  assert.equal(chips[2].querySelector('.ag-machine-corner-dot'), null, 'offline host renders no task dot');
+  assert.equal(
+    chips[3].querySelector('.ag-machine-corner-dot')?.getAttribute('data-kind'),
+    'pending',
+    '+N overflow button aggregates highest-priority status dot from hidden hosts'
+  );
+
+  /* Collapsed remote project folder badge resolves unread conversation via remote projectId fallback */
+  const remoteFolderBadge = multi.doc.querySelector('.ag-claude-folder-badges .ag-claude-folder-badge');
+  assert.ok(remoteFolderBadge, 'collapsed remote project shows status badge');
+  assert.equal(remoteFolderBadge.getAttribute('data-kind'), 'unread');
+
+  /* Overflow popover displays status dot for mac-studio-3 */
+  chips[3].click();
+  multi.flushFrames();
   const pop = multi.doc.getElementById('ag-machine-popover');
-  assert.ok(pop);
   assert.equal(pop.getAttribute('data-open'), 'true');
-  const opts = [...pop.querySelectorAll('.ag-machine-opt')];
-  assert.equal(opts.length, 3);
-  assert.equal(opts[1].querySelector('.ag-machine-opt-label').textContent, 'm1max-mac-2');
-  assert.equal(opts[1].querySelector('.ag-machine-offline-tag').textContent, '离线');
+  assert.equal(pop.querySelector('.ag-machine-opt[data-scope="rc~studio-3"] .ag-machine-opt-dot')?.getAttribute('data-kind'), 'pending');
 
-  /* Switch to remote machine */
-  opts[1].click();
+  /* Reactive update: local task starts running -> Local corner dot appears with running kind */
+  state.trajectorySummaries.summaries['local-run'] = {
+    summary: 'Running local task',
+    status: 2,
+    notFullyIdle: true,
+    trajectoryMetadata: { projectId: 'proj-local' }
+  };
+  state.trajectorySummaries.indexes.sidebar['local-run'] = true;
+  listeners.forEach((fn) => fn());
+  await settle(multi, 120);
+  assert.equal(
+    strip.querySelector('.ag-machine-chip[data-scope="local"] .ag-machine-corner-dot')?.getAttribute('data-kind'),
+    'running',
+    'host corner dot updates reactively when task starts running'
+  );
+
+  /* Repeated sync keeps chip DOM nodes stable (no flicker / click drop) */
+  const remoteChipBeforeSync = strip.querySelector('.ag-machine-chip[data-scope="rc~dev-1"]');
+  multi.window.__t.scheduleSync();
   multi.flushFrames();
-  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:rc~m1max-1']);
-  assert.equal(multi.window.localStorage.getItem('ag_machine_scope_v1'), 'rc~m1max-1');
+  assert.strictEqual(strip.querySelector('.ag-machine-chip[data-scope="rc~dev-1"]'), remoteChipBeforeSync);
+
+  /* 1-click switch to remote machine and back to local */
+  remoteChipBeforeSync.click();
+  multi.flushFrames();
+  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:rc~dev-1']);
+  assert.equal(multi.window.localStorage.getItem('ag_machine_scope_v1'), 'rc~dev-1');
   assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'remote');
-  assert.equal(trigger.querySelector('.ag-machine-hdr-label').textContent, 'm1max-mac-2');
-  assert.equal(trigger.classList.contains('is-offline'), true);
+  assert.equal(strip.querySelector('.ag-machine-chip[data-scope="rc~dev-1"]').classList.contains('is-active'), true);
 
-  /* Switch to all machines */
-  trigger.click();
-  const allOpt = multi.doc.querySelector('#ag-machine-popover .ag-machine-opt[data-scope="all"]');
-  allOpt.click();
+  strip.querySelector('.ag-machine-chip[data-scope="local"]').click();
   multi.flushFrames();
-  assert.deepEqual(filterBy, ['scheduled', 'plugins']);
-  assert.equal(multi.window.localStorage.getItem('ag_machine_scope_v1'), 'all');
-  assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'all');
-  assert.equal(trigger.querySelector('.ag-machine-hdr-label').textContent, '全部');
+  assert.deepEqual(filterBy, ['scheduled', 'plugins', 'env:local']);
+  assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), 'local');
 
   /* Dispose cleans everything */
   multi.cleanups.forEach((fn) => fn());
   assert.equal(disposedSub, true);
-  assert.equal(multi.doc.querySelector('.ag-machine-hdr-btn'), null);
+  assert.equal(multi.doc.querySelector('.ag-machine-strip'), null);
   assert.equal(multi.doc.getElementById('ag-machine-popover'), null);
   assert.equal(multi.doc.documentElement.getAttribute('data-ag-machine-scope'), null);
   multi.close();
